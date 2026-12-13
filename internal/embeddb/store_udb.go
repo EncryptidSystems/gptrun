@@ -10,7 +10,7 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/gddisney/ultimate_db"
+	"github.com/EncryptidSystems/ultimate_db"
 )
 
 const udbMagic = "UKV2"

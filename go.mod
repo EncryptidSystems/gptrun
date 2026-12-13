@@ -3,9 +3,9 @@ module gptrun
 go 1.26.0
 
 require (
-	github.com/EncryptidSystems/ocscompress v0.0.0
+	github.com/EncryptidSystems/ocscompress v0.0.0-20261213205042-3e19ee03b536
+	github.com/EncryptidSystems/ultimate_db v0.0.0-20261213213247-17bd3601d8f8
 	github.com/atotto/clipboard v0.1.4
-	github.com/gddisney/ultimate_db v0.0.0
 	github.com/charmbracelet/bubbles v0.20.0
 	github.com/charmbracelet/bubbletea v1.3.4
 	github.com/charmbracelet/lipgloss v1.0.0
@@ -14,11 +14,7 @@ require (
 	hodgemix v0.0.0
 )
 
-replace hodgemix => ../hodgemix-go
-
-replace github.com/EncryptidSystems/ocscompress => ../OcsCompress
-
-replace github.com/gddisney/ultimate_db => ../ultimate_db
+replace hodgemix => github.com/EncryptidSystems/hodgemix v0.0.0-20261213213114-2303772ff3a1
 
 require (
 	github.com/aymanbagabas/go-osc52/v2 v2.0.1 // indirect

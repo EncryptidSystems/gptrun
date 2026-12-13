@@ -8,7 +8,7 @@ Commands the model asks for run in the TunnelTug guest. They do not run on this 
 
 ## Build
 
-Go 1.26. The RAG library is `internal/embeddb`. This module replaces `hodgemix` with `../hodgemix-go`, `github.com/EncryptidSystems/ocscompress` with `../OcsCompress`, and `github.com/gddisney/ultimate_db` with `../ultimate_db`.
+Go 1.26. `go build` fetches [hodgemix](https://github.com/EncryptidSystems/hodgemix), [ocscompress](https://github.com/EncryptidSystems/ocscompress), and [ultimate_db](https://github.com/EncryptidSystems/ultimate_db) at the commits in `go.mod`. The RAG library is `internal/embeddb`. No sibling checkout is required.
 
 Every build knows what it is: `gptrun version` prints the commit it was built from, `+dirty` when the tree had uncommitted changes. The chat screen shows it next to Ready, and warns when `gptrun.exe` is older than the source beside it.
 

@@ -1,3 +1,9 @@
+github.com/EncryptidSystems/hodgemix v0.0.0-20261213213114-2303772ff3a1 h1:3s6hL8A7pZQHXsIMlmHxDAZ9C/mZ9GDSBt6ovx0C9jU=
+github.com/EncryptidSystems/hodgemix v0.0.0-20261213213114-2303772ff3a1/go.mod h1:tWPvLvfo090R4O3uUVaygJ5sIj4nZESuzYxQOrhGIEk=
+github.com/EncryptidSystems/ocscompress v0.0.0-20261213205042-3e19ee03b536 h1:77hVTG0NJ5LHMss0LPPrfJ+XOvUAouHNaYsKtGxcRM0=
+github.com/EncryptidSystems/ocscompress v0.0.0-20261213205042-3e19ee03b536/go.mod h1:YseaiwI7DsgwmQ0C3tYaHUnySqqh4sNMc/qZfOCMoMU=
+github.com/EncryptidSystems/ultimate_db v0.0.0-20261213213247-17bd3601d8f8 h1:SSyYI1EQoJ9nejEcW3h9cmaHDiNYTPcmN7D8l3iZb+k=
+github.com/EncryptidSystems/ultimate_db v0.0.0-20261213213247-17bd3601d8f8/go.mod h1:7MjZ8jjHWr/DO9CUSh684HYXPsaQcP/FoWddx/v+rtI=
 github.com/MakeNowJust/heredoc v1.0.0 h1:cXCdzVdstXyiTqTvfqk9SDHpKNjxuom+DOlyEeQ4pzQ=
 github.com/MakeNowJust/heredoc v1.0.0/go.mod h1:mG5amYoWBHf8vpLOuehzbGGw0EHxpZZ6lCpQ4fNJ8LE=
 github.com/atotto/clipboard v0.1.4 h1:EH0zSVneZPSuFR11BlR9YppQTVDbh5+16AmcJi4g1z4=
