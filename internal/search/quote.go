@@ -469,10 +469,6 @@ func pageAnswer(question string, trace []item) string {
 		if scoreSentence(it.text, qwords) < 2 {
 			continue
 		}
-		if shaped := formatRecipe(it.text); shaped != "" {
-			picks = append(picks, pick{s: shaped})
-			continue
-		}
 		for _, s := range templateQuotes(question, it.text, 6) {
 			if len(picks) >= 6 || containsPick(picks, s) {
 				continue
@@ -504,10 +500,6 @@ func pageAnswer(question string, trace []item) string {
 				continue
 			}
 			n := indexHit(sources, src.url) + 1
-			if shaped := formatRecipe(page.text); shaped != "" {
-				picks = append(picks, pick{s: shaped, n: n, url: src.url})
-				continue
-			}
 			limit := 2
 			lead := false
 			if i == 0 {
@@ -812,7 +804,6 @@ func withSources(answer string, trace []item, question string) string {
 }
 
 var (
-	recipeQ   = regexp.MustCompile(`(?i)\b(?:recipes?)\b|\bhow to (?:make|cook|bake|fry|roast|prepare)\b`)
 	compareQ  = regexp.MustCompile(`(?i)\b(?:compare|comparison|difference between|versus)\b|\bvs\.?\b`)
 	stepsQ    = regexp.MustCompile(`(?i)\b(?:how to|how do i|how can i|steps|instructions)\b`)
 	listQ     = regexp.MustCompile(`(?i)\b(?:list|name the|what are the|which are|examples of)\b`)
@@ -822,8 +813,6 @@ var (
 
 func answerTemplate(question string) string {
 	switch {
-	case recipeQ.MatchString(question):
-		return "recipe"
 	case compareQ.MatchString(question):
 		return "compare"
 	case stepsQ.MatchString(question):
@@ -879,9 +868,8 @@ func templateQuotes(question, text string, n int) []string {
 }
 
 type block struct {
-	s      string
-	line   string
-	shaped bool
+	s    string
+	line string
 }
 
 func applyTemplate(question string, picks []pick) string {
@@ -890,21 +878,9 @@ func applyTemplate(question string, picks []pick) string {
 	}
 	blocks := make([]block, len(picks))
 	for i, p := range picks {
-		shaped := regexp.MustCompile(`(?m)^\s*##\s`).MatchString(p.s) || strings.Contains(p.s, "| Ingredient |")
-		blocks[i] = block{s: p.s, line: citeLine(p.s, p.n, p.url), shaped: shaped}
+		blocks[i] = block{s: p.s, line: citeLine(p.s, p.n, p.url)}
 	}
 	switch answerTemplate(question) {
-	case "recipe":
-		var shaped []string
-		for _, b := range blocks {
-			if b.shaped {
-				shaped = append(shaped, b.line)
-			}
-		}
-		if len(shaped) > 0 {
-			return strings.Join(shaped, "\n\n")
-		}
-		return headed(question, numbered(blocks))
 	case "compare":
 		if table := compareTable(question, blocks); table != "" {
 			return table
@@ -934,10 +910,6 @@ func numbered(blocks []block) string {
 		if n > 0 {
 			b.WriteByte('\n')
 		}
-		if blk.shaped {
-			b.WriteString(blk.line)
-			continue
-		}
 		i++
 		b.WriteString(strconv.Itoa(i))
 		b.WriteString(". ")
@@ -951,10 +923,6 @@ func bullets(blocks []block) string {
 	for i, blk := range blocks {
 		if i > 0 {
 			b.WriteByte('\n')
-		}
-		if blk.shaped {
-			b.WriteString(blk.line)
-			continue
 		}
 		b.WriteString("- ")
 		b.WriteString(blk.line)
@@ -1025,10 +993,6 @@ func compareTable(question string, blocks []block) string {
 		return strings.Join(strings.Fields(strings.ReplaceAll(s, "|", "/")), " ")
 	}
 	for _, b := range blocks {
-		if b.shaped {
-			rest = append(rest, b.line)
-			continue
-		}
 		onLeft := mentionsSide(b.s, leftSide)
 		onRight := mentionsSide(b.s, rightSide)
 		switch {

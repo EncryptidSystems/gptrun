@@ -17,6 +17,10 @@ import (
 	"gptrun/internal/search"
 )
 
+func init() {
+	rag.OnFact(hodge.ArmKnowledge)
+}
+
 // Reply is one assistant turn.
 type Reply struct {
 	Model   string
@@ -55,7 +59,12 @@ func withLibrary(turns []Turn) []Turn {
 	out := append([]Turn(nil), turns...)
 	for i := len(out) - 1; i >= 0; i-- {
 		if strings.EqualFold(out[i].Role, "user") {
-			out[i].Content = rag.Augment(out[i].Content)
+			raw := out[i].Content
+			aug := rag.Augment(raw)
+			if aug != raw {
+				out[i].Content = aug
+				out[i].Ask = raw
+			}
 			break
 		}
 	}
@@ -94,7 +103,7 @@ func Chat(name string, turns []Turn, opt Opt, emit func(string)) (Reply, error) 
 		return once(m, rag.Augment(lastUser(turns)), emit)
 	}
 	start := time.Now()
-	text, err := hodge.Transcript(name, withLibrary(turns), opt, emit)
+	text, err := hodge.Transcript(speak(m), withLibrary(turns), opt, emit)
 	if err != nil {
 		return Reply{Model: m.Name, Elapsed: time.Since(start)}, err
 	}
@@ -112,7 +121,7 @@ func Complete(name, prompt string, opt Opt, emit func(string)) (Reply, error) {
 		return once(m, rag.Augment(prompt), emit)
 	}
 	start := time.Now()
-	text, err := hodge.Raw(name, rag.Augment(prompt), opt, emit)
+	text, err := hodge.Raw(speak(m), rag.Augment(prompt), opt, emit)
 	if err != nil {
 		return Reply{Model: m.Name, Elapsed: time.Since(start)}, err
 	}
@@ -137,8 +146,6 @@ func Shown(name, question string, route agent.Route, grounded, sources string, o
 	var text string
 	var err error
 	switch route {
-	case agent.Recipe:
-		text, err = recipeText(name, question, opt)
 	case agent.Fact:
 		text, err = factText(name, question, grounded, opt)
 	default:
@@ -160,22 +167,15 @@ func Shown(name, question string, route agent.Route, grounded, sources string, o
 	return text, nil
 }
 
-func recipeText(name, question string, opt Opt) (string, error) {
-	text, err := hodge.Transcript(name, []Turn{
-		{Role: "system", Content: agent.RecipeSystem},
+// WithSystem asks the checkpoint under one system text.
+func WithSystem(name, system, question string, opt Opt) (string, error) {
+	if strings.TrimSpace(question) == "" {
+		return "", nil
+	}
+	return hodge.Transcript(name, []Turn{
+		{Role: "system", Content: system},
 		{Role: "user", Content: question},
 	}, opt, nil)
-	if err != nil || !agent.RouteOnly(text) {
-		return text, err
-	}
-	text, err = hodge.Transcript(name, []Turn{
-		{Role: "system", Content: agent.RecipeRetry},
-		{Role: "user", Content: question},
-	}, opt, nil)
-	if err != nil || agent.RouteOnly(text) {
-		return "", err
-	}
-	return text, nil
 }
 
 // aboutSystem keeps the preground on the subject. The device system would
@@ -251,7 +251,7 @@ func Continue(name, user string, opt Opt, emit func(string)) (Reply, error) {
 		return once(m, user, emit)
 	}
 	start := time.Now()
-	text, err := hodge.Continue(name, user, opt, emit)
+	text, err := hodge.Continue(speak(m), user, opt, emit)
 	if err != nil {
 		return Reply{Model: m.Name, Elapsed: time.Since(start)}, err
 	}
@@ -259,13 +259,26 @@ func Continue(name, user string, opt Opt, emit func(string)) (Reply, error) {
 	return Reply{Model: m.Name, Text: text, Elapsed: time.Since(start)}, nil
 }
 
+// speak is the yaml path the Hodge runtime loads. A Dawn kernel has no harness.
+func speak(m catalog.Model) string {
+	if m.Harness != "" {
+		return m.Harness
+	}
+	return m.Name
+}
+
 func lookup(name string) (catalog.Model, error) {
+	if m, ok, err := catalog.Speaker(name); err != nil {
+		return catalog.Model{}, err
+	} else if ok {
+		return m, nil
+	}
 	m, ok, err := catalog.Get(name)
 	if err != nil {
 		return catalog.Model{}, err
 	}
 	if !ok {
-		return catalog.Model{}, fmt.Errorf("no model %q (gptrun list)", name)
+		return catalog.Model{}, fmt.Errorf("no model %q", name)
 	}
 	return m, nil
 }

@@ -1,6 +1,9 @@
 package chatfmt
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func has(toks ...string) func(string) bool {
 	set := map[string]bool{}
@@ -90,6 +93,24 @@ func TestRender(t *testing.T) {
 	wantH := "<|start|>user<|message|>Hi<|end|><|start|>assistant<|channel|>final<|message|>"
 	if got := Render(Harmony, "", "Hi", true); got != wantH {
 		t.Fatalf("harmony %q", got)
+	}
+	wantR := "<|start|>user<|message|>Hi<|end|><|start|>assistant<|channel|>analysis<|message|>"
+	if got := RenderReason(Harmony, "", "Hi", true); got != wantR {
+		t.Fatalf("reason %q", got)
+	}
+	if got := RenderReason(Role, "Be brief.", "Hi", true); got != Render(Role, "Be brief.", "Hi", true)+Channel("analysis") {
+		t.Fatalf("role reason %q", got)
+	}
+	wantLR := "<|start_header_id|>user<|end_header_id|>\n\nHi<|eot_id|>Assistant:<|start|>assistant<|channel|>analysis<|message|>\n"
+	if got := RenderReason(Llama3, "", "Hi", true); got != wantLR {
+		t.Fatalf("llama reason %q", got)
+	}
+	if strings.Contains(RenderReason(Llama3, "", "Hi", true), "<|start_header_id|>assistant") {
+		t.Fatal("llama reason kept the assistant header")
+	}
+	wantLD := "<|start_header_id|>user<|end_header_id|>\n\nHi<|eot_id|>Assistant:<|start|>assistant<|channel|>final<|message|>\n"
+	if got := RenderDirect(Llama3, "", "Hi", true); got != wantLD {
+		t.Fatalf("llama direct %q", got)
 	}
 	if got := Render(Plain, "", "Hi", true); got != "Hi\n" {
 		t.Fatalf("plain %q", got)

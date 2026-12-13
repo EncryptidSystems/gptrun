@@ -33,9 +33,8 @@ func SubjectSource(id string) bool {
 }
 
 var (
-	plain  = regexp.MustCompile(`(?i)^(hi|hey|hello|thanks|thank you|ok|okay|yes|no|sure|cool|nice|good (?:morning|night|evening))\b[\s!.,?]*$`)
-	info   = regexp.MustCompile(`(?i)\b(latest|current|right now|as of|news|headline|weather|forecast|price|cost|score|standing|election|governor|president|population|capital|who is|who was|who are|what is|what was|what are|when did|when was|when is|where is|where was|where are|which|how (?:does|do|did)|why (?:did|was|is|are))\b`)
-	recipe = regexp.MustCompile(`(?i)\b(?:recipes?)\b|\bhow (?:do i |to )?(?:make|cook|bake|fry|roast|prepare)\b`)
+	plain = regexp.MustCompile(`(?i)^(hi|hey|hello|thanks|thank you|ok|okay|yes|no|sure|cool|nice|good (?:morning|night|evening))\b[\s!.,?]*$`)
+	info  = regexp.MustCompile(`(?i)\b(latest|current|right now|as of|news|headline|weather|forecast|price|cost|score|standing|election|governor|president|population|capital|who is|who was|who are|what is|what was|what are|when did|when was|when is|where is|where was|where are|which|how (?:does|do|did)|why (?:did|was|is|are))\b`)
 	// describe is separate: the site's cue excludes "describe how", and Go's
 	// regexp engine has no lookahead.
 	factCue     = regexp.MustCompile(`(?i)\b(?:search|research|look\s*up|lookup|facts?|causes?|effects?|history|impact)\b|\b(?:provide|cite|with)\s+sources?\b|\b(?:tell me about|write about|essay about)\b`)
@@ -48,18 +47,12 @@ var (
 	creative    = regexp.MustCompile(`(?i)^\s*(?:please\s+)?(?:write|tell|compose|make up|make|create|draft|give me)\b.{0,48}\b(?:story|stories|poem|poems|joke|jokes|haiku|limerick|fiction|song|fable|tale)\b`)
 	leadIn      = regexp.MustCompile(`(?i)^(?:(?:please|hey|ok(?:ay)?)[,\s]+)?(?:(?:can|could|would) you\s+)?(?:research|search(?:\s+for)?|look\s*up|lookup|tell me(?:\s+about)?|explain(?:\s+to me)?|describe|give me(?:\s+an?\s+(?:overview|summary)\s+of)?|i (?:want|would like) to know(?:\s+about)?|what(?:'s| is| are| was| were)|who(?:'s| is| are| was| were)|when (?:is|was|did|does)|where (?:is|are|was|were)|why (?:is|are|was|were|do|does|did)|how (?:do|does|did|can|to)(?:\s+(?:i|you|we|they|one))?)\s+`)
 	howWhatWhy  = regexp.MustCompile(`(?i)^(?:how|what|why)\s+`)
-	recipeLead  = regexp.MustCompile(`(?i)^(?:(?:a|an)\s+)?(?:(?:formatted|simple|easy|basic|quick)\s+)?(?:recipes?|instructions?)(?:\s+(?:for|of|to(?:\s+make)?))?\s+`)
 	liveCue     = regexp.MustCompile(`(?i)\b(?:news|headlines?|breaking|latest|today|tonight|this morning|right now|weather|forecast|scores?|standings?|prices?|cost)\b`)
 )
 
 // Live is a question a encyclopedia page will not answer: news, weather, a price, a score.
 func Live(text string) bool {
 	return liveCue.MatchString(strings.TrimSpace(text))
-}
-
-// Dish is a recipe. The model writes the method. A page about the dish is not that method.
-func Dish(text string) bool {
-	return recipe.MatchString(strings.TrimSpace(text))
 }
 
 func factCueMatch(t string) bool {
@@ -69,13 +62,13 @@ func factCueMatch(t string) bool {
 	return describe.MatchString(t) && !describeHow.MatchString(t)
 }
 
-// InfoGap is a question the checkpoint does not hold: news, a fact, or a recipe.
+// InfoGap is a question the checkpoint does not hold: news or a checkable fact.
 func InfoGap(text string) bool {
 	t := strings.TrimSpace(text)
 	if t == "" || plain.MatchString(t) || aboutSelf.MatchString(t) || arithmetic.MatchString(t) || creative.MatchString(t) {
 		return false
 	}
-	return info.MatchString(t) || recipe.MatchString(t)
+	return info.MatchString(t)
 }
 
 // NeedsFacts is the old phrase list. The think pass decides whether a
@@ -112,13 +105,13 @@ func Direct(text string) bool {
 // SkipThought reports that this turn should not run the thought pass.
 // The thought pass is told not to give the answer. A story, a greeting,
 // and the next line of a conversation are the answer, so they go straight
-// to the reply. A fact or a recipe still takes the thought pass, because
-// that pass chooses a lookup. inTalk is unused; a follow-up is direct
-// unless it is itself a fact or a recipe.
+// to the reply. A fact still takes the thought pass, because that pass
+// chooses a lookup. inTalk is unused; a follow-up is direct unless it
+// is itself a fact.
 func SkipThought(text string, inTalk bool) bool {
 	_ = inTalk
 	t := strings.TrimSpace(text)
-	if t == "" || Dish(t) {
+	if t == "" {
 		return false
 	}
 	if NeedsFacts(t) && !Direct(t) {
@@ -165,7 +158,6 @@ func SearchQuery(text string) string {
 	}
 	q = strings.TrimRight(q, " ?.!")
 	q = strings.TrimSpace(q)
-	q = strings.TrimSpace(recipeLead.ReplaceAllString(q, ""))
 	if q == "" {
 		q = raw
 	}

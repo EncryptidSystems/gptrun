@@ -31,6 +31,16 @@ func (c Call) Cmd() string {
 	return ""
 }
 
+// TakeThink reports that text is /think. The rest is the question.
+// /think alone leaves the question empty.
+func TakeThink(text string) (question string, on bool) {
+	rest, ok := slashRest(strings.TrimSpace(text), "/think")
+	if !ok {
+		return text, false
+	}
+	return rest, true
+}
+
 // Slash is a direct command, the site's /run.
 func Slash(text string) *Call {
 	s := strings.TrimSpace(text)
@@ -68,20 +78,17 @@ func Alone(text string) *Call {
 	return parseObject(strings.TrimSpace(s))
 }
 
-// CallIn is the tool call in a reply. The reply may also contain words.
+// CallIn is the tool call in a reply. The reply may also contain words. A
+// call strict JSON refuses is repaired when it says it is a call (repair.go);
+// a call to a tool that does not exist comes back as None.
 // Alone stays the check for a reply that is nothing but the call.
 func CallIn(text string) *Call {
-	for _, obj := range objects(text) {
-		if c := parseObject(obj); c != nil && knownTool(c.Tool) {
-			c.complete(text)
-			return c
-		}
+	c, _, _ := findCall(text)
+	if c == nil {
+		return nil
 	}
-	if c := Alone(text); c != nil && knownTool(c.Tool) {
-		c.complete(text)
-		return c
-	}
-	return nil
+	c.complete(text)
+	return c
 }
 
 func knownTool(tool string) bool {
@@ -113,63 +120,14 @@ func firstURL(text string) string {
 
 // WithoutCall is the reply with the tool call removed.
 func WithoutCall(text string) string {
-	c := CallIn(text)
+	c, start, end := findCall(text)
 	if c == nil {
 		return strings.TrimSpace(text)
 	}
-	s := text
-	if obj := objectOf(s); obj != "" {
-		s = strings.Replace(s, obj, "", 1)
-	}
+	s := text[:start] + text[end:]
 	s = strings.ReplaceAll(s, "```json", "")
 	s = strings.ReplaceAll(s, "```", "")
 	return strings.TrimSpace(s)
-}
-
-func objectOf(text string) string {
-	for _, obj := range objects(text) {
-		if c := parseObject(obj); c != nil && knownTool(c.Tool) {
-			return obj
-		}
-	}
-	return ""
-}
-
-func objects(text string) []string {
-	var out []string
-	in := false
-	esc := false
-	for i := 0; i < len(text); i++ {
-		c := text[i]
-		if in {
-			if esc {
-				esc = false
-				continue
-			}
-			if c == '\\' {
-				esc = true
-				continue
-			}
-			if c == '"' {
-				in = false
-			}
-			continue
-		}
-		if c == '"' {
-			in = true
-			continue
-		}
-		if c != '{' {
-			continue
-		}
-		obj := takeObject(text[i:])
-		if obj == "" {
-			break
-		}
-		out = append(out, obj)
-		i += len(obj) - 1
-	}
-	return out
 }
 
 func takeObject(s string) string {

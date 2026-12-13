@@ -108,6 +108,37 @@ func remember(recent []int, id, n int) []int {
 	return recent
 }
 
+// repeatedCut is the end of one copy when that same token run sits three
+// times at the end. A reply that restates one sentence stays one copy.
+// The run is 8 to 128 tokens: a short clause through a paragraph.
+func repeatedCut(ids []int) int {
+	n := len(ids)
+	if n < 24 {
+		return -1
+	}
+	maxW := n / 3
+	if maxW > 128 {
+		maxW = 128
+	}
+	for w := maxW; w >= 8; w-- {
+		base := n - 3*w
+		if !sameRun(ids, base, base+w, w) || !sameRun(ids, base+w, base+2*w, w) {
+			continue
+		}
+		return base + w
+	}
+	return -1
+}
+
+func sameRun(ids []int, a, b, n int) bool {
+	for i := 0; i < n; i++ {
+		if ids[a+i] != ids[b+i] {
+			return false
+		}
+	}
+	return true
+}
+
 // draw penalizes, then samples. temp <= 0 is the best token after the penalty.
 // An id in ends stays in the draw after min-p and top-p.
 func draw(lg []float32, recent []int, temp, top float64, keep func(int) bool, ends []int, rng *rand.Rand) int {

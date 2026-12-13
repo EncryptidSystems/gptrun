@@ -24,9 +24,10 @@ func ownKernel(name string) (string, error) {
 	return string(b), err
 }
 
-// maxBatch is how many tokens one submit carries. Each token has its own step
-// record at a dynamic uniform offset, so a prefill is ceil(n / maxBatch) submits.
+// maxBatch is the step-record buffer. submitTokens is how many of those a
+// prefill actually runs: one. More than one collides on the cache row.
 const maxBatch = 32
+const submitTokens = 1
 
 // maxPlanes is the fused Mat table: limb 0 plus seven further digit planes.
 const maxPlanes = 8
@@ -67,6 +68,8 @@ type gpuRT struct {
 	chunks            []embChunk
 	ropeP, attnP      uint32
 	ropeX, attnX      uint32
+	qnP, knP          uint32 // per-head RMS on qf / kf, before rope
+	qnX, knX          uint32
 	addP, addG        uint32
 	addX              uint32
 	normD, normF      uint32
@@ -91,12 +94,23 @@ type gpuRT struct {
 	tok  []rt.Op
 	dyn  []int
 	head []rt.Op
-	// stepN's scratch, kept between tokens.
+	// stepN's scratch, kept between tokens. irow holds one submit's image rows;
+	// a copy into x runs before that token's layers.
 	ops  []rt.Op
 	recs []byte
+	irow uint32
 	// cost is the digit-plane passes in one token. chunkFor uses it to keep
 	// a prefill submit inside the Windows device timeout.
 	cost int
+	// kf and vf are the key and value projections for the token just computed.
+	// spans is where each layer sits in tok, and where its rope dispatch is,
+	// so an armed fact can be written between the projection and rope.
+	kf, vf uint32
+	spans  []layerSpan
+}
+
+type layerSpan struct {
+	start, rope, end int
 }
 
 type gpuLayer struct {
@@ -104,6 +118,8 @@ type gpuLayer struct {
 	rope, attn             uint32
 	qkv, o                 []rt.Op
 	gateUp, down           []rt.Op
+	head                   []rt.Op // q_norm then k_norm, after qkv and before rope
+	qNorm, kNorm           bool
 	pre                    []rt.Op // attention through the ffn norm
 	// For the batched prefill: the fused linears (nil when a linear is not
 	// fused) and the norm weights' buffers.
@@ -141,9 +157,6 @@ type linG struct {
 }
 
 func (m *Model) boot() error {
-	if m.qnAny() {
-		return fmt.Errorf("%s: q/k norm is not in this Dawn step", m.name)
-	}
 	dev, err := rt.Open()
 	if err != nil {
 		return err
@@ -204,6 +217,13 @@ func (m *Model) bootOn(dev *rt.Dev) error {
 	if err = dev.Shader("add", add); err != nil {
 		return err
 	}
+	hn, err := ownKernel("headnorm.wgsl")
+	if err != nil {
+		return err
+	}
+	if err = dev.Shader("headnorm.wgsl", hn); err != nil {
+		return err
+	}
 	head, err := ownKernel("lmhead.wgsl")
 	if err != nil {
 		return err
@@ -244,15 +264,6 @@ func (m *Model) floatAny() bool {
 	return false
 }
 
-func (m *Model) qnAny() bool {
-	for i := range m.layers {
-		if m.layers[i].qn != nil || m.layers[i].kn != nil {
-			return true
-		}
-	}
-	return false
-}
-
 func (g *gpuRT) alloc(m *Model) error {
 	d := g.dev
 	maxK := m.D
@@ -285,6 +296,10 @@ func (g *gpuRT) alloc(m *Model) error {
 			g.yBuf = id
 		case "wr":
 			g.wrBuf = id
+		case "kf":
+			g.kf = id
+		case "vf":
+			g.vf = id
 		}
 	}
 	per := g.ctx * m.KV * m.HD * 4
@@ -296,6 +311,9 @@ func (g *gpuRT) alloc(m *Model) error {
 	}
 	var err error
 	if g.stepID, err = d.Buf("step", nil, maxBatch*g.stride); err != nil {
+		return err
+	}
+	if g.irow, err = d.Buf("irow", nil, maxBatch*m.D*4); err != nil {
 		return err
 	}
 	if g.logits, err = d.Buf("logits", nil, m.Vocab*4); err != nil {
@@ -418,6 +436,16 @@ func (g *gpuRT) alloc(m *Model) error {
 		return err
 	}
 	g.addX = uint32((m.D + 255) / 256)
+	hk := []byte{rt.KindRW, rt.KindRO}
+	if g.qnP, err = d.Pipe("headnormQ", "headnorm.wgsl", "main",
+		fmt.Sprintf("HD=%d HEADS=%d EPS=%s GEMMA=%s", m.HD, m.H, eps, gem), hk); err != nil {
+		return err
+	}
+	if g.knP, err = d.Pipe("headnormK", "headnorm.wgsl", "main",
+		fmt.Sprintf("HD=%d HEADS=%d EPS=%s GEMMA=%s", m.HD, m.KV, eps, gem), hk); err != nil {
+		return err
+	}
+	g.qnX, g.knX = uint32(m.H), uint32(m.KV)
 	lk := []byte{rt.KindRO, rt.KindRO, rt.KindRW}
 	for i := range g.chunks {
 		c := &g.chunks[i]
@@ -461,6 +489,22 @@ func (g *gpuRT) alloc(m *Model) error {
 		if gl.qkv, gl.fq, err = g.project(fmt.Sprintf("L%d-qkv", i), []lin{L.q, L.k, L.v}, []string{"qf", "kf", "vf"}); err != nil {
 			return err
 		}
+		if L.qn != nil {
+			gid, err := g.headNormGroup(fmt.Sprintf("L%d-qng", i), "headnormQ", "qf", fmt.Sprintf("L%d-qn", i), L.qn)
+			if err != nil {
+				return err
+			}
+			gl.head = append(gl.head, rt.Op{Tag: rt.OpDispatch, Pipe: g.qnP, Group: gid, X: g.qnX, Y: 1, Z: 1})
+			gl.qNorm = true
+		}
+		if L.kn != nil {
+			gid, err := g.headNormGroup(fmt.Sprintf("L%d-kng", i), "headnormK", "kf", fmt.Sprintf("L%d-kn", i), L.kn)
+			if err != nil {
+				return err
+			}
+			gl.head = append(gl.head, rt.Op{Tag: rt.OpDispatch, Pipe: g.knP, Group: gid, X: g.knX, Y: 1, Z: 1})
+			gl.kNorm = true
+		}
 		if gl.o, gl.fo, err = g.residual(fmt.Sprintf("L%d-o", i), L.o); err != nil {
 			return err
 		}
@@ -489,6 +533,7 @@ func (g *gpuRT) alloc(m *Model) error {
 		L.q, L.k, L.v, L.o = lin{}, lin{}, lin{}, lin{}
 		L.gate, L.up, L.down = lin{}, lin{}, lin{}
 		L.attnN, L.ffnN, L.attnS, L.ffnS = nil, nil, nil, nil
+		L.qn, L.kn = nil, nil
 		logf("layer %d resident", i)
 	}
 	m.final = nil
@@ -514,6 +559,7 @@ func (g *gpuRT) alloc(m *Model) error {
 func (g *gpuRT) record() {
 	var ops []rt.Op
 	var dyn []int
+	g.spans = g.spans[:0]
 	add := func(o ...rt.Op) { ops = append(ops, o...) }
 	addDyn := func(pipe, group, x uint32) {
 		dyn = append(dyn, len(ops))
@@ -521,8 +567,11 @@ func (g *gpuRT) record() {
 	}
 	for li := range g.layers {
 		L := &g.layers[li]
+		start := len(ops)
 		add(disp(g.normD, L.attnN, 1)...)
 		add(L.qkv...)
+		add(L.head...)
+		rope := len(ops)
 		addDyn(g.ropeP, L.rope, g.ropeX)
 		addDyn(g.attnP, L.attn, g.attnX)
 		add(disp(g.subP, L.sub, 1)...)
@@ -531,6 +580,7 @@ func (g *gpuRT) record() {
 		add(L.gateUp...)
 		add(disp(g.normF, L.ffnS, 1)...)
 		add(L.down...)
+		g.spans = append(g.spans, layerSpan{start: start, rope: rope, end: len(ops)})
 	}
 	g.tok, g.dyn = ops, dyn
 	g.head = disp(g.normFin, g.fin, 1)
@@ -720,6 +770,14 @@ func orLen(w []float32, n int) int {
 	return n
 }
 
+// headNormGroup uploads one q_norm or k_norm and binds it to x in place.
+func (g *gpuRT) headNormGroup(group, pipe, x, buf string, w []float32) (uint32, error) {
+	if _, err := g.dev.Buf(buf, f32b(w), len(w)*4); err != nil {
+		return 0, err
+	}
+	return g.dev.Group(group, pipe, []rt.Bind{{Buf: x}, {Buf: buf}})
+}
+
 func (g *gpuRT) normGroup(name, pipe, a, b string, w []float32, n int) (uint32, error) {
 	buf := "ones"
 	if w != nil {
@@ -833,12 +891,13 @@ func (m *Model) step(d *dialog, ids []int, req *headReq) error {
 	if err := m.restore(d); err != nil {
 		return err
 	}
-	limit := chunkFor(m.gpu.cost)
-	for off := 0; off < len(ids); off += limit {
+	// One token per submit. stepB and a multi-token stepN write several
+	// tokens onto one cache row, and the reply is then some other sentence.
+	for off := 0; off < len(ids); off += submitTokens {
 		if interrupted.Load() {
 			return ErrInterrupted
 		}
-		n := min(len(ids)-off, limit)
+		n := min(len(ids)-off, submitTokens)
 		var r *headReq
 		if off+n == len(ids) {
 			r = req
@@ -876,9 +935,8 @@ func (m *Model) restore(d *dialog) error {
 	again := append([]int(nil), d.ids[c:d.pos]...)
 	logf("replaying %d tokens another chat wrote over", len(again))
 	d.ids, d.pos = d.ids[:c], c
-	limit := chunkFor(g.cost)
-	for off := 0; off < len(again); off += limit {
-		n := min(len(again)-off, limit)
+	for off := 0; off < len(again); off += submitTokens {
+		n := min(len(again)-off, submitTokens)
 		if err := m.runChunk(d, again[off:off+n], nil); err != nil {
 			return err
 		}
@@ -886,28 +944,40 @@ func (m *Model) restore(d *dialog) error {
 	return nil
 }
 
-func (m *Model) runChunk(d *dialog, ids []int, req *headReq) error {
-	if len(m.slots) > 0 {
-		for _, id := range ids {
-			if !m.isSlot(id) {
-				continue
-			}
-			// Image rows and phases are written only by the batched prefill.
-			if m.gpu.batch == nil || m.mixed || m.moe {
-				return fmt.Errorf("images need the batched prefill, which this model does not run")
-			}
-			return m.stepB(d, ids, req)
+// layer0 is the embedding lookup for id, or a write of an image token's row.
+// occ is how many times id has already appeared. rec is this token's step
+// record. An image token's phase goes in p0 (byte 8), which rope.wgsl adds
+// to pairs 56..63. The row is not scaled.
+func (m *Model) layer0(id, occ int, rec []byte) (ops []rt.Op, writes []rt.Write, err error) {
+	g := m.gpu
+	if sl, ok := m.visionAt(id, occ); ok {
+		if len(sl.x) != m.D {
+			return nil, nil, fmt.Errorf("image token %d is %d wide, hidden is %d", id, len(sl.x), m.D)
 		}
+		if len(rec) < 12 {
+			return nil, nil, fmt.Errorf("step record is %d bytes", len(rec))
+		}
+		binary.LittleEndian.PutUint32(rec[8:], math.Float32bits(sl.phi))
+		return nil, []rt.Write{{Buf: g.xBuf, Data: f32b(sl.x)}}, nil
 	}
+	ch, row, err := g.chunk(id)
+	if err != nil {
+		return nil, nil, err
+	}
+	binary.LittleEndian.PutUint32(rec[4:], uint32(row))
+	return []rt.Op{{Tag: rt.OpDispatch, Pipe: g.embedP, Group: ch.embedG, X: g.embedX, Y: 1, Z: 1}}, nil, nil
+}
+
+func (m *Model) runChunk(d *dialog, ids []int, req *headReq) error {
 	if m.mixed {
 		return m.stepMix(d, ids, req)
 	}
 	if m.moe {
 		return m.stepMoE(d, ids, req)
 	}
-	if m.gpu.batch != nil && len(ids) > 1 {
-		return m.stepB(d, ids, req)
-	}
+	// stepB is not the forward. Its kernels run every token in the submit
+	// together and the cache rows collide. Image rows and text rows both
+	// take the one-token step; the phase is p0 in that token's step record.
 	return m.stepN(d, ids, req)
 }
 
@@ -956,6 +1026,9 @@ func (m *Model) stepN(d *dialog, ids []int, req *headReq) error {
 	if d.pos+len(ids) > g.ctx {
 		return fmt.Errorf("context full (%d)", g.ctx)
 	}
+	if len(knowledgeNow().Sites) > 0 {
+		return m.stepArmed(d, ids, req)
+	}
 	need := len(ids) * g.stride
 	if cap(g.recs) < need {
 		g.recs = make([]byte, need)
@@ -963,16 +1036,35 @@ func (m *Model) stepN(d *dialog, ids []int, req *headReq) error {
 	recs := g.recs[:need]
 	clear(recs)
 	ops := g.ops[:0]
+	var rows []byte
 	for i, id := range ids {
-		ch, row, err := g.chunk(id)
-		if err != nil {
-			return err
-		}
 		at := i * g.stride
 		binary.LittleEndian.PutUint32(recs[at:], uint32(d.pos+i))
-		binary.LittleEndian.PutUint32(recs[at+4:], uint32(row))
 		dyn := uint32(at)
-		ops = append(ops, rt.Op{Tag: rt.OpDispatch, Pipe: g.embedP, Group: ch.embedG, X: g.embedX, Y: 1, Z: 1, Dyn: dyn})
+		if sl, ok := m.visionAt(id, imageOcc(d.ids[:d.pos], ids, m.imgID, i)); ok {
+			if len(sl.x) != m.D {
+				return fmt.Errorf("image token %d is %d wide, hidden is %d", id, len(sl.x), m.D)
+			}
+			if g.irow == 0 {
+				return fmt.Errorf("image rows have no device buffer")
+			}
+			binary.LittleEndian.PutUint32(recs[at+8:], math.Float32bits(sl.phi))
+			if rows == nil {
+				rows = make([]byte, len(ids)*m.D*4)
+			}
+			off := i * m.D * 4
+			for j, v := range sl.x {
+				binary.LittleEndian.PutUint32(rows[off+4*j:], math.Float32bits(v))
+			}
+			ops = append(ops, rt.Op{Tag: rt.OpCopy, Src: g.irow, SrcOff: uint32(off), Dst: g.xBuf, N: uint32(m.D * 4)})
+		} else {
+			ch, row, err := g.chunk(id)
+			if err != nil {
+				return err
+			}
+			binary.LittleEndian.PutUint32(recs[at+4:], uint32(row))
+			ops = append(ops, rt.Op{Tag: rt.OpDispatch, Pipe: g.embedP, Group: ch.embedG, X: g.embedX, Y: 1, Z: 1, Dyn: dyn})
+		}
 		base := len(ops)
 		ops = append(ops, g.tok...)
 		for _, j := range g.dyn {
@@ -981,6 +1073,9 @@ func (m *Model) stepN(d *dialog, ids []int, req *headReq) error {
 	}
 	g.ops = ops
 	writes := []rt.Write{{Buf: g.stepID, Data: recs}}
+	if rows != nil {
+		writes = append(writes, rt.Write{Buf: g.irow, Data: rows})
+	}
 	g.ran(d, ids)
 	if req != nil {
 		return m.runHead(d, writes, ops, req)

@@ -5,16 +5,19 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"runtime"
+	"sync"
 
 	"gptrun/internal/rt"
 )
 
-// The quaternary chart is the routed mixture. gate-up and down stay packed:
-// [experts, rows/4, cols], limb 0's zero code is 1, and further limbs carry
-// their own radix. The tensor shape is the grid. Logical rows are shape[1]*4.
-// A shapeless BNZ plane falls back to the coarse index. The grids are not
-// expanded to hidden × intermediate. A layer that also has gate_proj keeps
-// that dense relu2 block as the shared expert and adds the chart beside it.
+// The quaternary chart is the routed mixture on a layer that has no dense gate.
+// gate-up and down stay packed: [experts, rows/4, cols], limb 0's zero code is
+// 1, and further limbs carry their own radix. The tensor shape is the grid.
+// Logical rows are shape[1]*4. A shapeless BNZ plane falls back to the coarse
+// index. The grids are not expanded to hidden × intermediate and are not a
+// float matmul. A layer that also has gate_proj keeps the packed trit plane
+// and its quat limb. That digit dot is the token step.
 
 const (
 	gptTopK  = 4
@@ -340,7 +343,18 @@ func (w gridW) applyCol(e int, x []float32) []float32 {
 	return y
 }
 
+// delta is the quaternary mixture. A wide chart splits the router across
+// cores and the chosen experts across cores. Each dot stays a left-associative
+// scan, each expert stays in index order, and the residual is mixed in the
+// order moeTopK returned, so the float32 chains match deltaSeq.
 func (f *moeFFN) delta(x []float32) []float32 {
+	if f.experts < 8 || f.D < 128 {
+		return f.deltaSeq(x)
+	}
+	return f.deltaPar(x)
+}
+
+func (f *moeFFN) deltaSeq(x []float32) []float32 {
 	logits := make([]float32, f.experts)
 	for e := 0; e < f.experts; e++ {
 		row := f.router[e*f.D : (e+1)*f.D]
@@ -350,6 +364,9 @@ func (f *moeFFN) delta(x []float32) []float32 {
 		}
 		logits[e] = s + f.rbias[e]
 	}
+	// These scores are the router the experts were trained with. An ownership
+	// rule on a separate grid measured worse than one model, so it does not
+	// replace this pick.
 	idx, wt := moeTopK(logits, f.topK)
 	xg := f.lift.d.down(x)
 	z := make([]float32, f.D)
@@ -375,6 +392,82 @@ func (f *moeFFN) delta(x []float32) []float32 {
 		}
 	}
 	return z
+}
+
+func (f *moeFFN) deltaPar(x []float32) []float32 {
+	P := runtime.GOMAXPROCS(0)
+	if P > 8 {
+		P = 8
+	}
+	if P > f.experts {
+		P = f.experts
+	}
+	if P < 2 {
+		return f.deltaSeq(x)
+	}
+	logits := make([]float32, f.experts)
+	span := (f.experts + P - 1) / P
+	var wg sync.WaitGroup
+	wg.Add(P)
+	for p := 0; p < P; p++ {
+		go func(p int) {
+			defer wg.Done()
+			lo := p * span
+			hi := lo + span
+			if hi > f.experts {
+				hi = f.experts
+			}
+			for e := lo; e < hi; e++ {
+				row := f.router[e*f.D : (e+1)*f.D]
+				var s float32
+				for i, v := range x {
+					s += row[i] * v
+				}
+				logits[e] = s + f.rbias[e]
+			}
+		}(p)
+	}
+	wg.Wait()
+	idx, wt := moeTopK(logits, f.topK)
+	xg := f.lift.d.down(x)
+	outs := make([][]float32, len(idx))
+	if len(idx) > 0 {
+		wg.Add(len(idx))
+		for t, e := range idx {
+			go func(t, e int) {
+				defer wg.Done()
+				outs[t] = f.expertOut(e, xg)
+			}(t, e)
+		}
+		wg.Wait()
+	}
+	z := make([]float32, f.D)
+	for t, e := range idx {
+		w := wt[t]
+		out := outs[t]
+		db := f.dnBias[e*f.D : (e+1)*f.D]
+		for i := range z {
+			z[i] += w * (out[i] + db[i])
+		}
+	}
+	return z
+}
+
+func (f *moeFFN) expertOut(e int, xg []float32) []float32 {
+	fine := f.lift.two.up(f.gu.applyCol(e, xg))
+	bias := f.guBias[e*f.two : (e+1)*f.two]
+	g := make([]float32, f.F)
+	u := make([]float32, f.F)
+	for r := 0; r < f.F; r++ {
+		g[r] = fine[2*r] + bias[2*r]
+		u[r] = fine[2*r+1] + bias[2*r+1]
+	}
+	h := moeSwiGLU(g, u, f.alpha, f.limit)
+	if len(f.sub) == len(h) && !unit(f.sub) {
+		h = rms(h, f.sub, f.eps, f.gemma)
+	}
+	yd := f.down.applyCol(e, f.lift.f.down(h))
+	return f.lift.dout.up(yd)
 }
 
 func moeSwiGLU(gate, up []float32, alpha, limit float32) []float32 {
@@ -464,6 +557,7 @@ func (g *gpuRT) moePre(i int) {
 	ops := make([]rt.Op, 0, 16)
 	ops = append(ops, disp(g.normD, L.attnN, 1)...)
 	ops = append(ops, L.qkv...)
+	ops = append(ops, L.head...)
 	ops = append(ops, rt.Op{Tag: rt.OpDispatch, Pipe: g.ropeP, Group: L.rope, X: g.ropeX, Y: 1, Z: 1})
 	ops = append(ops, rt.Op{Tag: rt.OpDispatch, Pipe: g.attnP, Group: L.attn, X: g.attnX, Y: 1, Z: 1})
 	ops = append(ops, disp(g.subP, L.sub, 1)...)
@@ -474,8 +568,8 @@ func (g *gpuRT) moePre(i int) {
 
 // stepMoE runs attention on the device and the quaternary chart on the host.
 // One token at a time: the next token's attention reads this token's cache.
-// A layer that also has the dense block adds that block on the device. The
-// chart is the routed residual on the same normalized activation.
+// This host path is the chart on a layer that has no dense gate. Hodge-5.2's
+// token step is the packed trit plane and its quat limb, not this lift.
 func (m *Model) stepMoE(d *dialog, ids []int, req *headReq) error {
 	g := m.gpu
 	if len(ids) == 0 {
@@ -487,6 +581,7 @@ func (m *Model) stepMoE(d *dialog, ids []int, req *headReq) error {
 	if d.pos+len(ids) > g.ctx {
 		return fmt.Errorf("context full (%d)", g.ctx)
 	}
+	fact := knowledgeNow()
 	pos0 := d.pos
 	g.ran(d, ids)
 	y := make([]float32, m.D)
@@ -495,13 +590,12 @@ func (m *Model) stepMoE(d *dialog, ids []int, req *headReq) error {
 		if interrupted.Load() {
 			return ErrInterrupted
 		}
-		ch, row, err := g.chunk(id)
+		clear(rec)
+		binary.LittleEndian.PutUint32(rec[0:], uint32(pos0+t))
+		ops0, extra, err := m.layer0(id, imageOcc(d.ids[:pos0+t], nil, m.imgID, 0), rec)
 		if err != nil {
 			return err
 		}
-		clear(rec)
-		binary.LittleEndian.PutUint32(rec[0:], uint32(pos0+t))
-		binary.LittleEndian.PutUint32(rec[4:], uint32(row))
 		var wr []byte
 		for li := range m.layers {
 			ff := m.layers[li].moe
@@ -512,7 +606,8 @@ func (m *Model) stepMoE(d *dialog, ids []int, req *headReq) error {
 			ops := make([]rt.Op, 0, 4+len(L.pre))
 			writes := []rt.Write{{Buf: g.stepID, Data: rec}}
 			if li == 0 {
-				ops = append(ops, rt.Op{Tag: rt.OpDispatch, Pipe: g.embedP, Group: ch.embedG, X: g.embedX, Y: 1, Z: 1})
+				writes = append(writes, extra...)
+				ops = append(ops, ops0...)
 			} else if len(wr) > 0 {
 				writes = append(writes, rt.Write{Buf: g.wrBuf, Data: wr})
 				ops = append(ops, disp(g.addP, g.addG, g.addX)...)
@@ -524,7 +619,7 @@ func (m *Model) stepMoE(d *dialog, ids []int, req *headReq) error {
 			if watch {
 				gets = append(gets, rt.Get{Buf: g.xBuf, N: m.D * 4})
 			}
-			out, err := g.dev.Run2(writes, ops, gets, true)
+			out, err := m.runPre(fact, writes, ops, li, gets)
 			if err != nil {
 				return err
 			}
@@ -599,6 +694,7 @@ func (m *Model) stepMix(d *dialog, ids []int, req *headReq) error {
 	if d.pos+len(ids) > g.ctx {
 		return fmt.Errorf("context full (%d)", g.ctx)
 	}
+	fact := knowledgeNow()
 	pos0 := d.pos
 	g.ran(d, ids)
 	y := make([]float32, m.D)
@@ -607,13 +703,12 @@ func (m *Model) stepMix(d *dialog, ids []int, req *headReq) error {
 		if interrupted.Load() {
 			return ErrInterrupted
 		}
-		ch, row, err := g.chunk(id)
+		clear(rec)
+		binary.LittleEndian.PutUint32(rec[0:], uint32(pos0+t))
+		ops0, extra, err := m.layer0(id, imageOcc(d.ids[:pos0+t], nil, m.imgID, 0), rec)
 		if err != nil {
 			return err
 		}
-		clear(rec)
-		binary.LittleEndian.PutUint32(rec[0:], uint32(pos0+t))
-		binary.LittleEndian.PutUint32(rec[4:], uint32(row))
 		var wr []byte
 		for li := range m.layers {
 			L := &m.layers[li]
@@ -621,14 +716,15 @@ func (m *Model) stepMix(d *dialog, ids []int, req *headReq) error {
 			ops := make([]rt.Op, 0, 8+len(gl.pre))
 			writes := []rt.Write{{Buf: g.stepID, Data: rec}}
 			if li == 0 {
-				ops = append(ops, rt.Op{Tag: rt.OpDispatch, Pipe: g.embedP, Group: ch.embedG, X: g.embedX, Y: 1, Z: 1})
+				writes = append(writes, extra...)
+				ops = append(ops, ops0...)
 			} else if wr != nil {
 				writes = append(writes, rt.Write{Buf: g.wrBuf, Data: wr})
 				ops = append(ops, disp(g.addP, g.addG, g.addX)...)
 			}
 			ops = append(ops, gl.pre...)
 			if L.moe != nil {
-				out, err := g.dev.Run2(writes, ops, []rt.Get{{Buf: g.yBuf, N: m.D * 4}}, true)
+				out, err := m.runPre(fact, writes, ops, li, []rt.Get{{Buf: g.yBuf, N: m.D * 4}})
 				if err != nil {
 					return err
 				}
@@ -642,7 +738,7 @@ func (m *Model) stepMix(d *dialog, ids []int, req *headReq) error {
 			ops = append(ops, gl.gateUp...)
 			ops = append(ops, disp(g.normF, gl.ffnS, 1)...)
 			ops = append(ops, gl.down...)
-			if _, err := g.dev.Run2(writes, ops, nil, true); err != nil {
+			if _, err := m.runPre(fact, writes, ops, li, nil); err != nil {
 				return err
 			}
 			wr = nil

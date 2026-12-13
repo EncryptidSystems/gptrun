@@ -229,6 +229,13 @@ func (c *Client) ensure(ctx context.Context) error {
 }
 
 // Exec runs command in the open sandbox. The result is the guest's text.
+const downText = "EncryptidVM is not answering at "
+
+// Down reports an Exec result that says the guest is not running.
+func Down(out string) bool {
+	return strings.Contains(out, downText)
+}
+
 func (c *Client) Exec(ctx context.Context, command string) (string, int) {
 	cmd := strings.TrimSpace(command)
 	if cmd == "" {
@@ -258,7 +265,7 @@ func (c *Client) Exec(ctx context.Context, command string) (string, int) {
 			if strings.Contains(strings.ToLower(why), "cancel") {
 				return "Interrupted.", 1
 			}
-			return "EncryptidVM is not answering at " + c.Endpoint + ". Start it with: encryptidvm serve", 1
+			return downText + c.Endpoint + ". Start it with: encryptidvm serve", 1
 		}
 		return "EncryptidVM: " + why, 1
 	}

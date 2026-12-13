@@ -22,16 +22,18 @@ import (
 // Johnson–Mehl tessellation, and with token metrics it keeps every item the
 // analytic field keeps (its Proposition 6).
 type Eik struct {
-	G       *Graph
-	Rank    int
-	T       []int
-	P       []int // payload id, -1 where no front arrived
-	Par     []int // characteristic parent, -1 at a source
-	H       []Perm
-	Payload []string
-	SrcOf   []int // per payload id: the source vertex of its latest write
-	BirthOf []int // per payload id: that write's birth key
-	Radices []int // nil: RadicesSmallToLarge of each write's window
+	G        *Graph
+	Rank     int
+	T        []int
+	P        []int // payload id, -1 where no front arrived
+	Par      []int // characteristic parent, -1 at a source
+	H        []Perm
+	Payload  []string
+	SrcOf    []int // per payload id: the source vertex of its latest write
+	BirthOf  []int // per payload id: that write's birth key
+	IndexOf  []int // per payload id: that write's index, −1 if unknown
+	OffsetOf []int // per payload id: that write's offset
+	Radices  []int // nil: RadicesSmallToLarge of each write's window
 	// march scratch, reused across writes
 	tent    []int
 	stamp   []int
@@ -79,7 +81,22 @@ func (f *Eik) payloadID(s string) int {
 	f.Payload = append(f.Payload, s)
 	f.SrcOf = append(f.SrcOf, -1)
 	f.BirthOf = append(f.BirthOf, 0)
+	f.IndexOf = append(f.IndexOf, -1)
+	f.OffsetOf = append(f.OffsetOf, 0)
 	return len(f.Payload) - 1
+}
+
+// Note records the write index and offset of a payload's latest march.
+func (f *Eik) Note(pid, index, offset int) {
+	if pid < 0 {
+		return
+	}
+	for len(f.IndexOf) <= pid {
+		f.IndexOf = append(f.IndexOf, -1)
+		f.OffsetOf = append(f.OffsetOf, 0)
+	}
+	f.IndexOf[pid] = index
+	f.OffsetOf[pid] = offset
 }
 
 // March writes one source: vertex src, birth key b (−λ·i + salience), edge
@@ -201,15 +218,17 @@ func (f *Eik) Basin(v int) int {
 
 // Recall is one read.
 type Recall struct {
-	Payload string
-	Query   int  // the query vertex φ(q)
-	Vertex  int  // where the read entered the payload's territory
-	Basin   int  // the source the characteristic leads back to
-	Arrival int  // T(Vertex) + d(q, Vertex): the continued arrival at q
-	Owner   bool // the payload owns the query vertex itself
-	Probe   int  // the landmark rank that found it (HES.ReadAll), −1 for the continued arrival
-	Hol     Perm // H at the basin
-	HolAt   Perm // H at the entry vertex
+	Payload   string
+	Query     int     // the query vertex φ(q)
+	Vertex    int     // where the read entered the payload's territory
+	Basin     int     // the source the characteristic leads back to
+	Arrival   int     // T(Vertex) + d(q, Vertex): the continued arrival at q
+	Owner     bool    // the payload owns the query vertex itself
+	Probe     int     // the landmark rank that found it (HES.ReadAll), −1 for the continued arrival
+	Hol       Perm    // H at the basin
+	HolAt     Perm    // H at the entry vertex
+	Omega     float64 // calibrated mixture weight, when HaveOmega
+	HaveOmega bool
 }
 
 // Read is the payload at the query vertex, by geodesic nearest source: the

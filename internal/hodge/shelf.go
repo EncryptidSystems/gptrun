@@ -7,7 +7,7 @@ import (
 	"gptrun/internal/rt"
 )
 
-// The device has one KV cache. A side pass (the route pass, a recipe or exec
+// The device has one KV cache. A side pass (the route pass or exec
 // call) writes over the chat's rows from the first token they differ, and the
 // chat then had to run its whole history again: every turn re-read the
 // conversation. The shelf keeps the rows a sequence is about to lose in a

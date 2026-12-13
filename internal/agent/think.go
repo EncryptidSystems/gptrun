@@ -9,16 +9,14 @@ type Route string
 const (
 	// Fact is a checkable fact a reference page can settle.
 	Fact Route = "fact"
-	// Recipe is a dish. The model writes the ingredients and the method.
-	Recipe Route = "recipe"
 	// Command is a command or a file listing in the guest.
 	Command Route = "command"
 	// Talk is everything the model should answer itself.
 	Talk Route = "talk"
 )
 
-// RouteOnly is a reply that is nothing but a route word, such as "Recipe."
-// or "Fact". That word names the question. It is not the answer.
+// RouteOnly is a reply that is nothing but a route word, such as "Fact".
+// That word names the question. It is not the answer.
 func RouteOnly(s string) bool {
 	s = strings.TrimSpace(s)
 	if s == "" || strings.Contains(s, "\n") {
@@ -27,12 +25,6 @@ func RouteOnly(s string) bool {
 	_, ok := labelLine(s)
 	return ok
 }
-
-// RecipeSystem is the answer pass for a dish. It asks for the method.
-const RecipeSystem = "Write the ingredients and the method. Use plain sentences. Start with the ingredients. A label is not the answer."
-
-// RecipeRetry is the second pass when the first reply was only the word recipe.
-const RecipeRetry = "List the ingredients, then the steps. Start with the first ingredient."
 
 // CommandSystem is the tool pass for a guest command. The reply is one call.
 const CommandSystem = "Do not answer in words. Reply with one tool call and nothing else. " +
@@ -55,22 +47,17 @@ func Named(thought string) bool {
 }
 
 // FactWhenUnnamed is a checkable question whose think pass never named a
-// route. A line that names talk, recipe, command, or fact stands. A recipe
-// stays with the model: a page about the dish is not the method. A model
-// that answers the question instead of naming a route still gets the lookup.
+// route. A line that names talk, command, or fact stands. A model that
+// answers the question instead of naming a route still gets the lookup.
 func FactWhenUnnamed(question, thought string) bool {
 	if Named(thought) {
 		return false
 	}
-	q := strings.TrimSpace(question)
-	if recipe.MatchString(q) {
-		return false
-	}
-	return NeedsFacts(q)
+	return NeedsFacts(question)
 }
 
 // RouteOf reads the route word from a think pass. A reflection that never
-// names one of the four words is talk.
+// names one of the words is talk.
 func RouteOf(thought string) Route {
 	for _, line := range strings.Split(thought, "\n") {
 		if route, ok := labelLine(line); ok {
@@ -216,8 +203,6 @@ func known(s string) (Route, bool) {
 	switch strings.ToLower(strings.Trim(s, "`*_\"'.:!")) {
 	case "fact":
 		return Fact, true
-	case "recipe":
-		return Recipe, true
 	case "command":
 		return Command, true
 	case "talk":

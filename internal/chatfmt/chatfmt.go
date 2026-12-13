@@ -19,7 +19,8 @@ const (
 	Gemma Kind = "gemma"
 	// Qwen is the im_start / im_end turn, including a text Qwen packed for Champ.
 	Qwen Kind = "qwen"
-	// Harmony is gpt-oss: start / channel / message, answering on the final channel.
+	// Harmony is gpt-oss: start / channel / message. Render answers on the final
+	// channel. RenderReason opens the analysis channel first.
 	Harmony Kind = "harmony"
 	// Plain is a checkpoint with none of those markers. The user text is the prompt.
 	Plain Kind = "plain"
@@ -233,9 +234,60 @@ func Stops(k Kind) []string {
 
 // Render is the text of one user turn, including the assistant prefix the model continues.
 // first is the start of the chat, where system is applied. Later turns are the user message only.
+// Harmony continues on the final channel.
 func Render(k Kind, system, user string, first bool) string {
+	return renderAt(k, system, user, first, "final")
+}
+
+// Channel is one harmony channel inside an already open assistant turn.
+func Channel(name string) string {
+	return "<|channel|>" + name + "<|message|>"
+}
+
+// RenderReason is Render for a checkpoint whose tokenizer has the channel
+// pieces. Harmony opens analysis on its own assistant turn. Llama keeps the
+// system and user headers. The role template's "Assistant:" then opens the
+// harmony analysis channel. The Llama assistant header is not part of that
+// opener.
+func RenderReason(k Kind, system, user string, first bool) string {
+	return openChannel(k, system, user, first, "analysis")
+}
+
+// RenderDirect is the answer channel. A greeting, a story, and the next
+// line of a conversation do not open analysis.
+func RenderDirect(k Kind, system, user string, first bool) string {
+	if k != Llama3 && k != Harmony {
+		return Render(k, system, user, first)
+	}
+	return openChannel(k, system, user, first, "final")
+}
+
+func openChannel(k Kind, system, user string, first bool, channel string) string {
+	if k == Harmony {
+		return renderAt(k, system, user, first, channel)
+	}
+	if k == Llama3 {
+		var b strings.Builder
+		system = strings.TrimSpace(system)
+		user = strings.TrimSpace(user)
+		if first && system != "" {
+			writeLlama(&b, "system", system)
+		}
+		writeLlama(&b, "user", user)
+		b.WriteString("Assistant:<|start|>assistant")
+		b.WriteString(Channel(channel))
+		b.WriteString("\n")
+		return b.String()
+	}
+	return Render(k, system, user, first) + Channel(channel)
+}
+
+func renderAt(k Kind, system, user string, first bool, channel string) string {
 	user = strings.TrimSpace(user)
 	system = strings.TrimSpace(system)
+	if channel == "" {
+		channel = "final"
+	}
 	switch k {
 	case Llama3:
 		var b strings.Builder
@@ -272,7 +324,9 @@ func Render(k Kind, system, user string, first bool) string {
 		}
 		b.WriteString("<|start|>user<|message|>")
 		b.WriteString(user)
-		b.WriteString("<|end|><|start|>assistant<|channel|>final<|message|>")
+		b.WriteString("<|end|><|start|>assistant<|channel|>")
+		b.WriteString(channel)
+		b.WriteString("<|message|>")
 		return b.String()
 	case Plain:
 		if first && system != "" {

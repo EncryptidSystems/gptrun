@@ -25,6 +25,31 @@ func TestParseExec(t *testing.T) {
 	if name, arg, ok := Verb("/system be brief"); !ok || name != "system" || arg != "be brief" {
 		t.Fatalf("system %s %q", name, arg)
 	}
+	if name, arg, ok := Verb("/image C:\\pic.png"); !ok || name != "image" || arg != `C:\pic.png` {
+		t.Fatalf("image %s %q", name, arg)
+	}
+	if _, _, ok := Verb("/think how to make pancakes"); ok {
+		t.Fatal("think is a question, not a menu command that returns before the model")
+	}
+	if q, on := TakeThink("/think how to make pancakes"); !on || q != "how to make pancakes" {
+		t.Fatalf("think %q %v", q, on)
+	}
+	if q, on := TakeThink("/think"); !on || q != "" {
+		t.Fatalf("bare think %q %v", q, on)
+	}
+	if _, on := TakeThink("how to make pancakes"); on {
+		t.Fatal("question")
+	}
+	if _, on := TakeThink("/thinking"); on {
+		t.Fatal("prefix")
+	}
+	got := FilterSlash("/im")
+	if len(got) != 1 || got[0].Name != "image" {
+		t.Fatalf("filter %#v", got)
+	}
+	if all := FilterSlash("/"); len(all) < 5 {
+		t.Fatalf("menu %d", len(all))
+	}
 	if Parse("Sure, here is a recipe.") != nil {
 		t.Fatal("prose")
 	}

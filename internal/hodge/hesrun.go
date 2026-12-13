@@ -438,6 +438,9 @@ func (m *Model) recallFor(h *hes.HES, user string, skip func(string) bool) []hes
 // probe (lower rank first) before the owner of φ(q) before the continued
 // arrival (sooner first).
 func better(a, b hes.Recall) bool {
+	if a.HaveOmega && b.HaveOmega && a.Omega != b.Omega {
+		return a.Omega > b.Omega
+	}
 	pa, pb := a.Probe >= 0, b.Probe >= 0
 	if pa != pb {
 		return pa
@@ -475,7 +478,11 @@ func (m *Model) packRecall(sys string, kept []Turn, li int, got []hes.Recall, wi
 			continue // a shorter basin later in the order may still fit
 		}
 		taken = append(taken, r.Payload)
-		logf("hes recall  basin %d  entry %d  arrival %d  owner %v  holonomy %s  %q", r.Basin, r.Vertex, r.Arrival, r.Owner, r.Hol, snippet(r.Payload))
+		if r.HaveOmega {
+			logf("hes recall  basin %d  entry %d  arrival %d  owner %v  omega %.3f  holonomy %s  %q", r.Basin, r.Vertex, r.Arrival, r.Owner, r.Omega, r.Hol, snippet(r.Payload))
+		} else {
+			logf("hes recall  basin %d  entry %d  arrival %d  owner %v  holonomy %s  %q", r.Basin, r.Vertex, r.Arrival, r.Owner, r.Hol, snippet(r.Payload))
+		}
 	}
 	joined := joinOf(taken)
 	if joined == "" && len(got) > 0 {
@@ -560,6 +567,7 @@ func (m *Model) withMemoryHES(sys string, kept []Turn, ids []int, path string, w
 	m.logH1("memory", h)
 	user := kept[li].Content
 	got := m.recallFor(h, user, func(p string) bool { return p == "" || p == user })
+	m.armOwner(h, got)
 	nids, out, n := m.packRecall(sys, kept, li, got, window, nil)
 	logf("hes memory  %d passages written  %d read  %d in the window", len(passages), len(got), n)
 	if n == 0 {
@@ -578,6 +586,7 @@ func (m *Model) withChatHES(sys string, kept []Turn, ids []int, window int) ([]i
 	}
 	user := kept[li].Content
 	got := m.recallFor(h, user, func(p string) bool { return p == "" || p == user || strings.Contains(user, p) })
+	m.armOwner(h, got)
 	nids, out, n := m.packRecall(sys, kept, li, got, window, nil)
 	if n == 0 {
 		return ids, kept
@@ -612,6 +621,7 @@ func (m *Model) withDroppedHES(sys string, all, kept []Turn, window int) ([]int,
 	}
 	user := kept[li].Content
 	got := m.recallFor(h, user, func(p string) bool { return p == "" || p == user })
+	m.armOwner(h, got)
 	ids, out, n := m.packRecall(sys, kept, li, got, window, nil)
 	if n == 0 {
 		return base, kept
@@ -671,6 +681,7 @@ func (m *Model) overflowTurn(sys string, turns []Turn, window int) ([]Turn, erro
 	// The read is keyed by what is asked: the turn's last paragraph (a long
 	// paste ends with its question), not the whole kept tail.
 	got := m.recallFor(h, lastParagraph(question), nil)
+	m.armOwner(h, got)
 	docOrder := func(ps []string) []string {
 		sort.SliceStable(ps, func(i, j int) bool { return index[ps[i]] < index[ps[j]] })
 		return ps
@@ -732,9 +743,11 @@ func (m *Model) earlierHES(user string, reserve int) string {
 	if h == nil || h.Writes() == 0 {
 		return user
 	}
-	nTok := func(s string) int { return len(m.turnFor(s)) }
+	// The channel was chosen from the question. A basin in front of it does not switch the count.
+	nTok := func(s string) int { return len(m.turnRouted(s, m.direct)) }
 	budget := m.ctxLen() - reserve - chat.pos
 	got := m.recallFor(h, user, func(p string) bool { return skipPayload(p, user) })
+	m.armOwner(h, got)
 	var taken []string
 	for _, r := range got {
 		next := strings.Join(append(append([]string(nil), taken...), r.Payload), "\n\n")
@@ -742,7 +755,11 @@ func (m *Model) earlierHES(user string, reserve int) string {
 			continue
 		}
 		taken = append(taken, r.Payload)
-		logf("hes recall  basin %d  arrival %d  holonomy %s", r.Basin, r.Arrival, r.Hol)
+		if r.HaveOmega {
+			logf("hes recall  basin %d  arrival %d  omega %.3f  holonomy %s", r.Basin, r.Arrival, r.Omega, r.Hol)
+		} else {
+			logf("hes recall  basin %d  arrival %d  holonomy %s", r.Basin, r.Arrival, r.Hol)
+		}
 	}
 	if len(taken) == 0 {
 		if len(got) == 0 {
@@ -821,7 +838,7 @@ func (m *Model) slide(said string, opt Opt) (*dialog, error) {
 // transcriptHES generates past the window: each time the reply fills it, the
 // reply slides onto a fresh window through the field.
 func (m *Model) transcriptHES(d *dialog, opt Opt, emit func(string)) (string, error) {
-	all, err := m.generate(d, opt, emit)
+	all, err := m.answerGen(d, opt, emit)
 	for s := 0; err == nil && d.full && s < maxSlides; s++ {
 		n := opt.N
 		if n > 0 {

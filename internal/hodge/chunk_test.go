@@ -16,6 +16,12 @@ func TestChunkRows(t *testing.T) {
 	}
 }
 
+func TestSubmitIsOneToken(t *testing.T) {
+	if submitTokens != 1 {
+		t.Fatalf("prefill submit carries %d tokens", submitTokens)
+	}
+}
+
 func TestRopeLlama3(t *testing.T) {
 	scale, factor, low, high, orig := ropeOf([]byte(`{"rope_type":"llama3","factor":32,"low_freq_factor":1,"high_freq_factor":4,"original_max_position_embeddings":8192}`))
 	if scale != 2 || factor != 32 || low != 1 || high != 4 || orig != 8192 {

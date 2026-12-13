@@ -5,10 +5,8 @@ import "testing"
 func TestNeedsFacts(t *testing.T) {
 	yes := []string{
 		"what is the capital of France",
-		"how to make fried chicken",
 		"tell me about the history of the printing press",
 		"describe photosynthesis",
-		"fried chicken recipe",
 	}
 	no := []string{
 		"hello",
@@ -16,6 +14,8 @@ func TestNeedsFacts(t *testing.T) {
 		"who are you",
 		"write a poem about a dragon",
 		"Help me make fried chicken",
+		"how to make fried chicken",
+		"fried chicken recipe",
 		"describe how a lock works",
 	}
 	for _, s := range yes {
@@ -48,7 +48,6 @@ func TestSkipThought(t *testing.T) {
 	}
 	think := []string{
 		"what is the capital of France",
-		"how to make fried chicken",
 		"tell me about the history of the printing press",
 	}
 	for _, s := range think {

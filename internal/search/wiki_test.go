@@ -89,9 +89,3 @@ func TestOffSubject(t *testing.T) {
 	}
 }
 
-func TestFormatRecipe(t *testing.T) {
-	got := formatRecipe("Fried chicken. Ingredients 2 cups flour 1 tsp salt Method Mix the flour with the salt. Fry the chicken until it is brown.")
-	if !strings.Contains(got, "flour") || !strings.Contains(got, "2 cups") || !strings.Contains(got, "salt") {
-		t.Fatalf("%q", got)
-	}
-}

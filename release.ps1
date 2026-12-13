@@ -2,11 +2,11 @@
 #
 #   pwsh .\release.ps1 -Release 0.3.0
 #
-# Steps: refuse uncommitted changes (ModelRun and the hodgemix checkout) unless
+# Steps: refuse uncommitted changes in this repository unless
 # -AllowDirty; go vet and the unit tests; the GPU tests when MODELRUN_GOLDEN
 # names a checkpoint (skip with -SkipGpu); rebuild dawnrt.exe when rt.cc is
 # newer; build gptrun.exe stamped with the release; copy dawnrt and its DLLs;
-# write manifest.txt (commits, dependency hashes, file SHA-256s); zip it; run
+# write manifest.txt (commit, hodgemix version, file SHA-256s); zip it; run
 # the zipped build's `version` as a smoke test.
 param(
     [Parameter(Mandatory = $true)][string]$Release,
@@ -23,16 +23,10 @@ function Run($what, [scriptblock]$block) {
     if ($LASTEXITCODE -ne 0) { throw "$what failed (exit $LASTEXITCODE)" }
 }
 
-# Sibling checkouts. hodgemix is https://github.com/EncryptidSystems/hodgemix.
-$hodgemix = Join-Path (Split-Path $root) 'hodgemix-go'
-$embeddb = Join-Path (Split-Path $root) 'EmbedDB'
-
 Step 'source state'
 $dirty = git status --porcelain
-$hmDirty = git -C $hodgemix status --porcelain
 if (-not $AllowDirty) {
-    if ($dirty) { throw "ModelRun has uncommitted changes; commit them or pass -AllowDirty" }
-    if ($hmDirty) { throw "hodgemix-go has uncommitted changes; commit them or pass -AllowDirty" }
+    if ($dirty) { throw "this repository has uncommitted changes; commit them or pass -AllowDirty" }
 }
 
 Step 'vet and unit tests'
@@ -67,28 +61,14 @@ foreach ($f in 'dawnrt.exe', 'webgpu_dawn.dll', 'dxcompiler.dll', 'dxil.dll') {
 Copy-Item (Join-Path $root 'README.md') $dist
 
 Step 'manifest'
-function TreeHash($dir) {
-    if (-not (Test-Path $dir)) { return 'missing' }
-    $files = Get-ChildItem -Recurse -File $dir -Include *.go, go.mod, go.sum |
-        Where-Object { $_.FullName -notmatch '\\(\.git|vendor)\\' } | Sort-Object FullName
-    $sb = [System.Text.StringBuilder]::new()
-    foreach ($f in $files) {
-        $rel = $f.FullName.Substring($dir.Length)
-        [void]$sb.AppendLine("$rel $((Get-FileHash $f.FullName -Algorithm SHA256).Hash)")
-    }
-    $bytes = [System.Text.Encoding]::UTF8.GetBytes($sb.ToString())
-    $sha = [System.Security.Cryptography.SHA256]::Create()
-    return ([System.BitConverter]::ToString($sha.ComputeHash($bytes)) -replace '-', '').ToLower()
-}
 $exe = Join-Path $dist 'gptrun.exe'
 $lines = @(
     "release    $Release"
     "version    $(& $exe version)"
     "built      $((Get-Date).ToString('u'))"
     "go         $(go env GOVERSION)"
-    "gptrun   $(git rev-parse HEAD)$(if ($dirty) { ' +dirty' })"
-    "hodgemix   $(git -C $hodgemix rev-parse HEAD)$(if ($hmDirty) { ' +dirty' })  tree $(TreeHash $hodgemix)"
-    "embeddb    tree $(TreeHash $embeddb)  (not a git repository)"
+    "gptrun     $(git rev-parse HEAD)$(if ($dirty) { ' +dirty' })"
+    "hodgemix   $(go list -m -f '{{if .Replace}}{{.Replace.Path}} {{.Replace.Version}}{{else}}{{.Path}} {{.Version}}{{end}}' hodgemix)"
     ""
     "sha256"
 )

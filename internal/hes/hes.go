@@ -23,7 +23,8 @@ import (
 // salience compete in that one min: the Johnson–Mehl overwrite rule.
 //
 // A read maps the query to a vertex and follows −∇T back along the
-// characteristic to the basin, returning the payload and H there.
+// characteristic to the basin, returning the payload and H there. With a
+// stream set, the owner's recall also carries the calibrated mixture weight.
 //
 // λ comes from the retention law's design rule for a target window
 // (laws.go), the metric scale may follow a schedule with re-anchoring
@@ -37,15 +38,17 @@ type HES struct {
 	Sp  *Speeds
 	K   *KeyMap
 
-	g       Perm
-	rot     Rot
-	nWrite  int
-	lambda  int
-	seen    map[int]bool
-	rotOf   []Rot // per payload id: the SO(n) holonomy when it was written
-	classOf []int // per payload id: its speed class
-	growth  *Growth
-	anchor  *Anchor
+	g        Perm
+	rot      Rot
+	nWrite   int
+	lambda   int
+	seen     map[int]bool
+	rotOf    []Rot // per payload id: the SO(n) holonomy when it was written
+	classOf  []int // per payload id: its speed class
+	growth   *Growth
+	anchor   *Anchor
+	stream   Stream
+	streamOn bool
 }
 
 // Options sizes one state. Zero values take the defaults in NewHES.
@@ -291,13 +294,15 @@ func (h *HES) Write(it Item) (WriteInfo, error) {
 			h.seen[id] = true
 		}
 	}
-	b := -h.lambda*h.nWrite + sal
+	index := h.nWrite
+	b := -h.lambda*index + sal
 	h.nWrite++
 	took, err := h.F.March(v, b, h.Sp.Weights(cls), it.Text, info.Hol)
 	if err != nil {
 		return info, err
 	}
 	pid := h.F.payloadID(it.Text)
+	h.F.Note(pid, index, sal)
 	for len(h.rotOf) <= pid {
 		h.rotOf = append(h.rotOf, RotIdentity(max(h.Opt.RotN, 1)))
 		h.classOf = append(h.classOf, 0)
@@ -313,7 +318,13 @@ func (h *HES) Read(key []float32, ids []int, skip func(string) bool) (Recall, bo
 	if err != nil {
 		return Recall{Basin: -1}, false
 	}
-	return h.F.Read(q, skip)
+	r, ok := h.F.Read(q, skip)
+	if ok && h.streamOn {
+		one := []Recall{r}
+		h.stamp(q, one)
+		r = one[0]
+	}
+	return r, ok
 }
 
 // Probes is how many landmark cells a read of the learned φ visits.
@@ -336,7 +347,7 @@ func (h *HES) ReadAll(key []float32, ids []int, skip func(string) bool, k int) [
 		if k > 0 && len(rest) > k {
 			rest = rest[:k]
 		}
-		return rest
+		return h.finish(q, rest)
 	}
 	var out []Recall
 	taken := map[string]bool{}
@@ -362,7 +373,80 @@ func (h *HES) ReadAll(key []float32, ids []int, skip func(string) bool, k int) [
 	if k > 0 && len(out) > k {
 		out = out[:k]
 	}
-	return out
+	return h.finish(q, out)
+}
+
+// SetStream turns on the calibrated weight for later reads. The head start
+// used in the posterior is the field's own λ, which is what the births were
+// written with. Balls are the base metric, so the weight is exact when writes
+// marched on that metric.
+func (h *HES) SetStream(st Stream) {
+	h.stream = st
+	h.streamOn = true
+}
+
+func (h *HES) finish(q int, rs []Recall) []Recall {
+	if h.streamOn {
+		h.stamp(q, rs)
+	}
+	return rs
+}
+
+// stamp writes the owner's mixture weight onto the recall that owns q.
+func (h *HES) stamp(q int, rs []Recall) {
+	if q < 0 || q >= h.G.N {
+		return
+	}
+	pid := h.F.P[q]
+	if pid < 0 || pid >= len(h.F.Payload) || pid >= len(h.F.IndexOf) || h.F.IndexOf[pid] < 0 {
+		return
+	}
+	if h.F.T[q] == noTime || h.F.BirthOf[pid] == noTime {
+		return
+	}
+	st := h.stream
+	st.Lambda = float64(h.lambda)
+	src := h.F.SrcOf[pid]
+	mass := NewQueryMass(h.G, q, nil, nil, func(s int) float64 { return st.at(q, s) })
+	o := Owner{
+		Index:  h.F.IndexOf[pid],
+		Offset: float64(h.F.OffsetOf[pid]),
+		Rho:    float64(h.F.T[q] - h.F.BirthOf[pid]),
+		Q:      st.at(q, src),
+	}
+	w := Omega(h.nWrite, o, mass, st)
+	name := h.F.Payload[pid]
+	for i := range rs {
+		if rs[i].Owner && rs[i].Payload == name {
+			rs[i].Omega = w
+			rs[i].HaveOmega = true
+		}
+	}
+}
+
+// OmegaAt is the calibrated posterior and mixture weight for whoever owns v.
+// st supplies the stream; λ is taken from the field. ok is false when the
+// owner's write index was not recorded.
+func (h *HES) OmegaAt(v int, st Stream) (g, omega float64, ok bool) {
+	if h == nil || h.F == nil || v < 0 || v >= h.G.N {
+		return 0, 0, false
+	}
+	pid := h.F.P[v]
+	if pid < 0 || pid >= len(h.F.IndexOf) || h.F.IndexOf[pid] < 0 || h.F.T[v] == noTime {
+		return 0, 0, false
+	}
+	st.Lambda = float64(h.lambda)
+	src := h.F.SrcOf[pid]
+	mass := NewQueryMass(h.G, v, nil, nil, func(s int) float64 { return st.at(v, s) })
+	o := Owner{
+		Index:  h.F.IndexOf[pid],
+		Offset: float64(h.F.OffsetOf[pid]),
+		Rho:    float64(h.F.T[v] - h.F.BirthOf[pid]),
+		Q:      st.at(v, src),
+	}
+	g = Posterior(h.nWrite, o, mass, st)
+	omega = Omega(h.nWrite, o, mass, st)
+	return g, omega, true
 }
 
 // ClassOf is the speed class payload id pid was last written with.
@@ -451,27 +535,29 @@ func (h *HES) Laws() LawReport {
 // snapshot is what Save writes. The graph and speed fields are rebuilt from
 // the options' seed, so only the field, the channels and φ are stored.
 type snapshot struct {
-	Opt                  Options
-	NWrite, Lambda       int
-	G                    Perm
-	Rot                  Rot
-	Seen                 []int
-	T, P, Par            []int
-	H                    []Perm
-	Payload              []string
-	SrcOf, BirthOf       []int
-	RotOf                []Rot
-	ClassOf              []int
-	K                    *KeyMap
-	Scale                float64
-	Anchor               Anchor
+	Opt               Options
+	NWrite, Lambda    int
+	G                 Perm
+	Rot               Rot
+	Seen              []int
+	T, P, Par         []int
+	H                 []Perm
+	Payload           []string
+	SrcOf, BirthOf    []int
+	IndexOf, OffsetOf []int
+	RotOf             []Rot
+	ClassOf           []int
+	K                 *KeyMap
+	Scale             float64
+	Anchor            Anchor
 }
 
 // Save writes the state to path.
 func (h *HES) Save(path string) error {
 	s := snapshot{Opt: h.Opt, NWrite: h.nWrite, Lambda: h.lambda, G: h.g, Rot: h.rot,
 		T: h.F.T, P: h.F.P, Par: h.F.Par, H: h.F.H, Payload: h.F.Payload,
-		SrcOf: h.F.SrcOf, BirthOf: h.F.BirthOf, RotOf: h.rotOf, ClassOf: h.classOf,
+		SrcOf: h.F.SrcOf, BirthOf: h.F.BirthOf, IndexOf: h.F.IndexOf, OffsetOf: h.F.OffsetOf,
+		RotOf: h.rotOf, ClassOf: h.classOf,
 		K: h.K, Scale: h.Sp.Scale(), Anchor: *h.anchor}
 	for id := range h.seen {
 		s.Seen = append(s.Seen, id)
@@ -518,6 +604,7 @@ func LoadHES(path string) (*HES, error) {
 	}
 	h.F.T, h.F.P, h.F.Par, h.F.H = s.T, s.P, s.Par, s.H
 	h.F.Payload, h.F.SrcOf, h.F.BirthOf = s.Payload, s.SrcOf, s.BirthOf
+	h.F.IndexOf, h.F.OffsetOf = s.IndexOf, s.OffsetOf
 	h.rotOf, h.classOf, h.K = s.RotOf, s.ClassOf, s.K
 	if s.Scale > 0 {
 		h.Sp.SetScale(s.Scale)

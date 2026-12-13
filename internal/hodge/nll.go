@@ -44,16 +44,36 @@ func ContNLL(name, ctx, cont string) (float64, int, error) {
 // first continuation token is scored from its hidden state, not from a
 // previous choice that continued past it.
 func (m *Model) contNLL(ctx, cont string) (float64, int, error) {
+	ids := append(append([]int{}, m.bos...), m.tok.Encode(ctx, true)...)
+	return m.contAfter(ids, cont)
+}
+
+// ChatNLL is the negative log likelihood of cont after one answer-channel
+// turn. The system text is the one set for this process. Think is not opened.
+func ChatNLL(name, user, cont string) (float64, int, error) {
+	liveMu.Lock()
+	defer liveMu.Unlock()
+	var sum float64
+	var n int
+	err := do(name, func(m *Model) error {
+		prefix := m.userIDs(m.bos, systemFor(m), user, true)
+		var e error
+		sum, n, e = m.contAfter(prefix, cont)
+		return e
+	}, func() bool { return true })
+	return sum, n, err
+}
+
+func (m *Model) contAfter(prefix []int, cont string) (float64, int, error) {
 	kids := m.tok.Encode(cont, true)
 	if len(kids) == 0 {
 		return 0, 0, fmt.Errorf("empty continuation")
 	}
-	ids := append(append([]int{}, m.bos...), m.tok.Encode(ctx, true)...)
-	ctxN := len(ids)
-	if ctxN < 1 {
+	if len(prefix) < 1 {
 		return 0, 0, fmt.Errorf("empty context")
 	}
-	ids = append(ids, kids...)
+	ids := append(append([]int{}, prefix...), kids...)
+	ctxN := len(prefix)
 	d := &dialog{}
 	keep := ctxN - 1
 	if keep > 0 && m.gpu != nil {

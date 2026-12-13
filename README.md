@@ -8,7 +8,7 @@ Commands the model asks for run in the TunnelTug guest. They do not run on this 
 
 ## Build
 
-Go 1.24. Pull [hodgemix](https://github.com/EncryptidSystems/hodgemix) and build against that module. `embeddb` is the checkout at `../EmbedDB`. gptrun does not replace hodgemix.
+Go 1.26. The RAG library is `internal/embeddb`. This module replaces `hodgemix` with `../hodgemix-go`, `github.com/EncryptidSystems/ocscompress` with `../OcsCompress`, and `github.com/gddisney/ultimate_db` with `../ultimate_db`.
 
 Every build knows what it is: `gptrun version` prints the commit it was built from, `+dirty` when the tree had uncommitted changes. The chat screen shows it next to Ready, and warns when `gptrun.exe` is older than the source beside it.
 
@@ -43,7 +43,7 @@ $env:MODELRUN_GOLDEN = 'C:\path\to\model.bnz.yaml'
 pwsh .\release.ps1 -Release 0.3.0
 ```
 
-The script refuses uncommitted changes in ModelRun or the hodgemix checkout at `../hodgemix-go` (`-AllowDirty` overrides), runs `go vet`, the unit tests and the GPU tests (`-SkipGpu` skips those), rebuilds `dawnrt.exe` when `rt.cc` is newer, and writes `dist\gptrun-<release>.zip`: `gptrun.exe` stamped with the release, `dawnrt\` with its DLLs, and `manifest.txt` with the commits, a hash of each dependency tree, and every file's SHA-256. `EmbedDB` is not a git repository, so the manifest records its tree hash only. A release finds `dawnrt` beside `gptrun.exe`.
+The script refuses uncommitted changes in this repository (`-AllowDirty` overrides), runs `go vet`, the unit tests and the GPU tests (`-SkipGpu` skips those), rebuilds `dawnrt.exe` when `rt.cc` is newer, and writes `dist\gptrun-<release>.zip`: `gptrun.exe` stamped with the release, `dawnrt\` with its DLLs, and `manifest.txt` with the commit, the hodgemix module version, and every file's SHA-256. A release finds `dawnrt` beside `gptrun.exe`.
 
 ### Accuracy
 
@@ -64,8 +64,10 @@ Defaults sit under the home directory. An environment variable replaces the whol
 | `MODELRUN_ENCRYPTID` | `~/EncryptidSystems/stage-ai` | Kernel directory `kernels/` |
 | `MODELRUN_DAWNHOST` | `~/ModelRun/dawnhost/dawnhost.exe` | Resident Dawn host |
 | `MODELRUN_DAWNRT` | `dawnrt\` beside `gptrun.exe`, else `~/ModelRun/dawnrt/dawnrt.exe` | Device process for a Hodge dispatch |
-| `MODELRUN_SKILLS` | `~/ModelRun/skills` | Skill files |
-| `MODELRUN_SEARCH` | `https://ai.encryptid.systems` | Fact lookup |
+| `MODELRUN_SKILLS` | `skills` beside `gptrun.exe`, else `skills` in the working directory, else `~/ModelRun/skills` | Skill files |
+| `MODELRUN_SEARCH` | `https://ai.encryptid.systems` | Desk that search and gather read |
+| `MODELRUN_SEARCH_TOOL` | off | `on` turns on the search tool and the RHFL lookup |
+| `MODELRUN_JSON_TEMP` | `0` | Temperature inside a JSON object the reply opens. `same` keeps `-temp` |
 | `MODELRUN_VM` | `http://127.0.0.1:8870/mcp` | TunnelTug guest |
 | `MODELRUN_SYSTEM` | built-in device prompt | System prompt. A path to a file, or the prompt text |
 
@@ -92,8 +94,9 @@ models:
 gptrun list
 gptrun show <model>
 gptrun ps
-gptrun run [-n N] [-temp T] [-top-p P] [-system TEXT] --config FILE [text]
-gptrun run [-n N] [-temp T] [-top-p P] [-system TEXT] <model> [text]
+gptrun run [-n N] [-temp T] [-top-p P] [-system FILE] --config FILE [text]
+gptrun -system system.md --config FILE [text]
+gptrun run [-n N] [-temp T] [-top-p P] [-system FILE] <model> [text]
 gptrun serve [-addr 127.0.0.1:11434]
 ```
 
@@ -101,7 +104,7 @@ gptrun serve [-addr 127.0.0.1:11434]
 
 `run` without a prompt, on a terminal, opens the chat screen. A pipe with an empty prompt is read as the prompt.
 
-Omit `-n` and the answer runs until the model stops. `-n N` caps the length. Omit `-temp` and `-top-p` and the checkpoint sampler is used. `-temp 0` is greedy.
+Omit `-n` and the answer runs until the model stops. `-n N` caps the length. Omit `-temp` and `-top-p` and the checkpoint sampler is used. `-temp 0` is greedy. A JSON object that opens the reply or a line, such as a tool call, is written greedily until its braces close; the `{` itself and the words around the object use `-temp`. `MODELRUN_JSON_TEMP` sets that inner temperature.
 
 `gptrun run dawn/clock` runs the Dawn clock. `gptrun run apollo/<kernel>` loads that WGSL file in `dawn.exe`. Those catalog runs are one shot. They are not a chat checkpoint.
 
@@ -109,21 +112,27 @@ Omit `-n` and the answer runs until the model stops. `-n N` caps the length. Omi
 
 The screen is the checkpoint path. Enter sends. Shift+Enter or Alt+Enter starts a new line. The wheel scrolls the transcript. Esc twice quits. Ctrl+C stops the current reply, and quits when nothing is running. Alt+C copies the latest reply. A finished reply also has copy, up, and down on its own line. Up keeps that reply. Down asks RHFL for the lookup when the reply stood, and puts the model's own words back when a lookup had replaced them.
 
+`/` opens a menu of these commands. Arrow keys move, Enter runs a command that needs nothing else, and Enter or Tab fills one that takes an argument.
+
 | Input | Effect |
 | --- | --- |
-| `/tools` | List exec, search, and gather |
+| `/` | Open the command menu |
+| `/tools` | List exec and gather, and search when it is on |
 | `/skills` | List skill files |
 | `/skill name` | Turn that skill on |
 | `/skill` | Turn the skill off |
 | `/system` | Show the system prompt |
 | `/system text` | Use that prompt on the next question |
-| `/system path` | Read the prompt from that file |
+| `/system path` | Read the prompt from that file, including a `.md` file |
 | `/system default` | Clear the session prompt |
 | `/run …` or `/exec …` | Run that command in the guest |
+| `/image path` | Attach that image to the next question. `/image` clears it |
 
-A skill is a `.md` file in the skills directory. The first heading is dropped. The first remaining line is the summary.
+Hodge-5.2, and a later checkpoint cut from it, takes `<|begin_of_text|>` and `<|end_of_text|>` from `special_tokens_map.json` and speaks the Llama 3.2 header. The feed-forward is the packed trit plane plus its quaternary limb. The expert grid is not a float matmul. An image is written as the layer-0 row of each vision token, with its phase on rotary pairs 56–63. The checkpoint needs `bnzmix.embed_vision`.
 
-The system prompt is the built-in device text unless `MODELRUN_SYSTEM` or `/system` replaces it. `-system` does the same for one run. A path that names a file is read, up to 32KiB. Any other value is the prompt itself. Changing it drops the chat cache. The next question is prefilled with the new text. Fact, recipe, and command passes keep their own instructions.
+A skill is a `.md` file in the skills directory, or a subdirectory that holds `SKILL.md`. The directory name is that skill's name. The first heading is dropped. The first remaining line is the summary.
+
+The system prompt is the built-in device text unless `MODELRUN_SYSTEM` or `/system` replaces it. `gptrun -system system.md` and `gptrun run -system system.md` read that markdown file for the run. A bare name is also read from the directory that holds `gptrun.exe`. A path that names a file is read, up to 32KiB. Any other value is the prompt itself. Changing it drops the chat cache. The next question is prefilled with the new text. Fact, recipe, and command passes keep their own instructions.
 
 The line under a finished reply shows that answer's decode rate, such as `42 tok/s`.
 
@@ -133,7 +142,11 @@ When the GPU process stops (a crash, a driver reset, sleep, or no reply for thre
 
 A typo is read as the nearest word the checkpoint already knows, when that word is clearly nearer than any other. The line you typed stays in the transcript. The model hears the recovered wording, and the screen shows it under spell. Words from the Ailza list are left as written.
 
-The checkpoint answers in the conversation, and that reply is streamed as it is written. RHFL reads the finished reply. A conversational reply stands. A bare fact label, an empty checkable answer, or a short decline of a live or checkable fact is corrected from a lookup that reads the subject's page. A sentence that names something the notes do not, a name or a number, is dropped; when nothing is left, the notes are shown. A tool call in the reply runs, including when the model also wrote a sentence. search looks something up, gather reads one public page, and exec runs in the guest. The model then answers in plain words. A recipe stays with the model. The line under the reply names that RHFL choice. copy puts the reply on the clipboard. up agrees with it. down disagrees: a reply that stood is looked up, and a reply that was replaced returns to the model's own words.
+The checkpoint answers in the conversation, and that reply is streamed as it is written. Search is off unless `MODELRUN_SEARCH_TOOL` is `on`. While it is off, a search call is not sent: the model is told to answer from what it knows, RHFL does not replace a reply with a lookup, and down only records the vote. gather and exec still run. The rest of this section describes search turned on.
+
+A tool call does not have to be strict JSON. When an object says it is a call (`"type":"tool_call"`, a `tool_call` key, or a tool key with arguments), gptrun reads bare keys, `=` for `:`, doubled or missing braces, and a call wrapped in `tool_call`. A tool named for what it does is mapped onto exec (bash, shell, a bare `ls` or `df`, or any call with a `cmd`), gather (fetch, browse, or any call with a URL), or search. A call to a tool that does not exist, or a gather of the instructions' example address the person did not ask for, is not run: the model is told so and answers in plain words. A JSON object the person asked for stays an answer.
+
+RHFL reads the finished reply. A conversational reply stands. A bare fact label, an empty checkable answer, or a short decline of a live or checkable fact is corrected from a lookup that reads the subject's page. A sentence that names something the notes do not, a name or a number, is dropped; when nothing is left, the notes are shown. A tool call in the reply runs, including when the model also wrote a sentence. search looks something up, gather reads one public page, and exec runs in the guest. The model then answers in plain words. A recipe stays with the model. The line under the reply names that RHFL choice. copy puts the reply on the clipboard. up agrees with it. down disagrees: a reply that stood is looked up, and a reply that was replaced returns to the model's own words.
 
 ## Speed
 
@@ -170,7 +183,7 @@ go test -run TestProfile -v ./internal/hodge
 
 ## HTTP
 
-`gptrun serve` listens on `127.0.0.1:11434`. The routes are the Ollama set. `stream` is off unless the request sets it to true. A stream is newline-delimited JSON. The `model` field is a catalog name from `gptrun list`.
+`gptrun serve` listens on `127.0.0.1:11434`. The routes are the Ollama set. `stream` is off unless the request sets it to true. A stream is newline-delimited JSON. `/api/tags` lists Hodge checkpoints one directory under `~/models/dev` (`GPTRUN_MODELS` replaces that directory). The short name is the yaml stem, and a repeated stem is `parent/stem`. `gptrun list` stays the Dawn clock and the WGSL kernels. A kernel name still runs when it is posted to `/api/generate`.
 
 | Method | Path |
 | --- | --- |
@@ -180,8 +193,13 @@ go test -run TestProfile -v ./internal/hodge
 | POST | `/api/show` |
 | POST | `/api/chat` |
 | POST | `/api/generate` |
+| GET | `/api/memory` |
+| POST | `/api/memory` |
+| DELETE | `/api/memory` |
 
 `/api/chat` reads `messages`. `/api/generate` reads `prompt` and does not apply the chat template. Sampler fields live under `options`: `temperature`, `top_p`, and `num_predict`.
+
+`/api/memory` stores named notes for later questions. `POST` takes `name` and `text` and replaces a note of the same name. `GET` lists them. `DELETE` takes `name` as a query or a JSON field. The file is an ultimate_db database at `~/EmbedDB/store/memory.edb` (`EMBEDDB_MEMORY` replaces it). A note can be larger than 64KB. The API still refuses a note over 512KB. An older EDB1 file is read and rewritten as ultimate_db the next time it is opened. A question retrieves a matching note through the same knowledge lookup as the other bases. Greetings, which have no distinctive terms, do not.
 
 ```
 curl -s http://127.0.0.1:11434/api/tags

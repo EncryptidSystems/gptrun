@@ -14,20 +14,21 @@ import (
 //
 // The retention and ownership laws are stated on D-dimensional tori with
 // integer weights drawn from ±20% of a base weight; Torus builds exactly that
-// graph, seeded, so a saved state rebuilds the same metric.
+// graph, seeded, so a saved state rebuilds the same metric. Grid is the
+// bounded lattice of the routing note: the same edge list, with no wrap.
 type Graph struct {
 	N     int
-	Dims  []int     // torus side lengths; their product is N
-	Edges [][2]int  // undirected, u < v not required
-	W     []int     // base weight of each edge
-	Axis  []int     // the torus axis an edge runs along
-	Faces [][4]int  // square 2-cells as four edge ids, in boundary order
-	off   []int     // CSR: neighbours of v are nbr[off[v]:off[v+1]]
-	nbr   []int     // neighbour vertex
-	eid   []int     // edge id of that neighbour link
-	Base  int       // base weight
-	Seed  int64     // the seed the weights came from
-	Jit   float64   // the jitter (0.2 = ±20%)
+	Dims  []int    // torus side lengths; their product is N
+	Edges [][2]int // undirected, u < v not required
+	W     []int    // base weight of each edge
+	Axis  []int    // the torus axis an edge runs along
+	Faces [][4]int // square 2-cells as four edge ids, in boundary order
+	off   []int    // CSR: neighbours of v are nbr[off[v]:off[v+1]]
+	nbr   []int    // neighbour vertex
+	eid   []int    // edge id of that neighbour link
+	Base  int      // base weight
+	Seed  int64    // the seed the weights came from
+	Jit   float64  // the jitter (0.2 = ±20%)
 	wmin  int
 	wmax  int
 }
@@ -96,6 +97,41 @@ func Torus(dims []int, w int, jit float64, seed int64) (*Graph, error) {
 				if ok1 && ok2 && ok3 && ok4 {
 					g.Faces = append(g.Faces, [4]int{e1, e2, e3, e4})
 				}
+			}
+		}
+	}
+	g.index()
+	return g, nil
+}
+
+// Grid is the bounded side×side lattice. Vertex (x, y) is x·side+y. Each
+// interior vertex meets the neighbour one step higher in x and in y; the
+// boundary does not wrap. Edge weights are uniform on the integers [lo, hi].
+// The seed is math/rand. Faces are empty: this graph is a metric for routing,
+// not a torus filtration.
+func Grid(side, lo, hi int, seed int64) (*Graph, error) {
+	if side < 1 {
+		return nil, fmt.Errorf("hes: grid side %d", side)
+	}
+	if lo < 1 || hi < lo {
+		return nil, fmt.Errorf("hes: grid weights [%d, %d]", lo, hi)
+	}
+	g := &Graph{N: side * side, Dims: []int{side, side}, Base: lo, Seed: seed}
+	rng := rand.New(rand.NewSource(seed))
+	for x := 0; x < side; x++ {
+		for y := 0; y < side; y++ {
+			u := g.Vertex([]int{x, y})
+			if x+1 < side {
+				v := g.Vertex([]int{x + 1, y})
+				g.Edges = append(g.Edges, [2]int{u, v})
+				g.W = append(g.W, lo+rng.Intn(hi-lo+1))
+				g.Axis = append(g.Axis, 0)
+			}
+			if y+1 < side {
+				v := g.Vertex([]int{x, y + 1})
+				g.Edges = append(g.Edges, [2]int{u, v})
+				g.W = append(g.W, lo+rng.Intn(hi-lo+1))
+				g.Axis = append(g.Axis, 1)
 			}
 		}
 	}

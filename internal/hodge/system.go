@@ -8,7 +8,7 @@ import (
 )
 
 // systemOverride is the prompt set for this process. Empty means the
-// environment, then the built-in device prompt. Think, fact, recipe, and
+// environment, then the built-in device prompt. Think, fact, and
 // command passes send their own system turn and do not read this.
 var systemOverride string
 
@@ -94,20 +94,44 @@ func systemFromEnv() (string, error) {
 }
 
 func systemArg(arg string) (string, error) {
-	fi, err := os.Stat(arg)
-	if err == nil {
-		if fi.IsDir() {
-			return "", fmt.Errorf("%s is a directory", arg)
-		}
-		return readSystemFile(arg)
+	s, statErr, ok := readIfFile(arg)
+	if ok {
+		return s, statErr
 	}
-	if os.IsNotExist(err) && missingSystemFile(arg) {
+	if s, err, ok := readBesideExe(arg); ok {
+		return s, err
+	}
+	if os.IsNotExist(statErr) && missingSystemFile(arg) {
 		return "", fmt.Errorf("no system file %s", arg)
 	}
-	if err != nil && !os.IsNotExist(err) && missingSystemFile(arg) {
-		return "", err
+	if statErr != nil && !os.IsNotExist(statErr) && missingSystemFile(arg) {
+		return "", statErr
 	}
 	return arg, nil
+}
+
+func readIfFile(arg string) (string, error, bool) {
+	fi, err := os.Stat(arg)
+	if err != nil {
+		return "", err, false
+	}
+	if fi.IsDir() {
+		return "", fmt.Errorf("%s is a directory", arg), true
+	}
+	s, err := readSystemFile(arg)
+	return s, err, true
+}
+
+// readBesideExe opens a bare filename that sits next to gptrun.exe.
+func readBesideExe(arg string) (string, error, bool) {
+	if filepath.IsAbs(arg) || strings.ContainsAny(arg, `/\`) {
+		return "", nil, false
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		return "", nil, false
+	}
+	return readIfFile(filepath.Join(filepath.Dir(exe), arg))
 }
 
 func missingSystemFile(arg string) bool {
@@ -135,7 +159,10 @@ func readSystemFile(path string) (string, error) {
 	if len(b) > 32<<10 {
 		return "", fmt.Errorf("%s is longer than 32KiB", path)
 	}
-	s := strings.TrimSpace(strings.TrimPrefix(string(b), "\uFEFF"))
+	s := strings.TrimPrefix(string(b), "\uFEFF")
+	s = strings.ReplaceAll(s, "\r\n", "\n")
+	s = strings.ReplaceAll(s, "\r", "\n")
+	s = strings.TrimSpace(s)
 	if s == "" {
 		return "", fmt.Errorf("%s is empty", path)
 	}

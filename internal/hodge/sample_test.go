@@ -24,6 +24,23 @@ func TestDistDropsFarTail(t *testing.T) {
 	}
 }
 
+func TestRepeatedCut(t *testing.T) {
+	phrase := []int{1, 2, 3, 4, 5, 6, 7, 8, 9, 10}
+	var ids []int
+	for i := 0; i < 3; i++ {
+		ids = append(ids, phrase...)
+	}
+	if got := repeatedCut(ids); got != len(phrase) {
+		t.Fatalf("cut %d", got)
+	}
+	if got := repeatedCut(append([]int{9, 9}, ids[:2*len(phrase)]...)); got != -1 {
+		t.Fatalf("two copies %d", got)
+	}
+	if got := repeatedCut([]int{1, 1, 1, 1, 1, 1, 1, 1}); got != -1 {
+		t.Fatalf("short %d", got)
+	}
+}
+
 func TestRepeatPenaltyArgmax(t *testing.T) {
 	lg := []float32{0, 5, 4.9}
 	id := draw(lg, []int{1}, 0, 0.9, nil, nil, nil)

@@ -11,6 +11,19 @@ import (
 	"gptrun/internal/hes"
 )
 
+func TestHigherOmegaComesFirst(t *testing.T) {
+	hi := hes.Recall{HaveOmega: true, Omega: 0.8, Payload: "a"}
+	lo := hes.Recall{HaveOmega: true, Omega: 0.1, Payload: "b", Owner: true}
+	if !better(hi, lo) || better(lo, hi) {
+		t.Fatal("omega")
+	}
+	owner := hes.Recall{Owner: true}
+	other := hes.Recall{Arrival: 3}
+	if !better(owner, other) || better(other, owner) {
+		t.Fatal("owner")
+	}
+}
+
 var recallFacts = [][2]string{
 	{"The ferry to Brindle Island leaves at 7:40 every morning from pier 3.", "When does the boat to Brindle Island depart?"},
 	{"Bakeries in the old town close at 2 pm on Sundays.", "What time do the old town bakeries shut on Sunday?"},

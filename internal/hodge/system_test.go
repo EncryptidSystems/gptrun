@@ -27,6 +27,17 @@ func TestSpeedLine(t *testing.T) {
 	}
 }
 
+func TestInstructionExampleDoesNotEndAnalysis(t *testing.T) {
+	m := &Model{}
+	if m.thoughtStands(&dialog{}, systemText("hodge-5.2.bnz.yaml")) {
+		t.Fatal("the instruction example ended the analysis")
+	}
+	real := `{"type":"tool_call","tool":"gather","args":{"url":"https://go.dev"}}`
+	if !m.thoughtStands(&dialog{}, real) {
+		t.Fatal("a page the person named did not stand")
+	}
+}
+
 func TestSystemPrompt(t *testing.T) {
 	t.Cleanup(func() { _ = SetSystem("") })
 	dir := t.TempDir()
@@ -73,5 +84,18 @@ func TestSystemPrompt(t *testing.T) {
 	}
 	if System() != systemText("") {
 		t.Fatal("built-in")
+	}
+}
+
+func TestSystemMarkdown(t *testing.T) {
+	t.Cleanup(func() { _ = SetSystem("") })
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "system.md"), []byte("# Hodge\r\n\r\nBe brief.\r\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(dir)
+	got, err := systemArg("system.md")
+	if err != nil || got != "# Hodge\n\nBe brief." {
+		t.Fatalf("%q %v", got, err)
 	}
 }

@@ -187,6 +187,33 @@ func TestTailCut(t *testing.T) {
 	}
 }
 
+func TestSettleQueryScaleKeepsTail(t *testing.T) {
+	body := []layer{
+		{q: lin{s: 1}, k: lin{s: 1}},
+		{q: lin{s: 0.7}, k: lin{s: 1}},
+		{q: lin{s: 1.1}, k: lin{s: 1}},
+		{q: lin{s: 0.9}, k: lin{s: 1}},
+	}
+	// Median body product is 1. A bare 768 with key 0.7 becomes 1/0.7.
+	bare := append(append([]layer{}, body...), layer{q: lin{s: 768}, k: lin{s: 0.7}})
+	settleQueryScale(bare)
+	if len(bare) != 5 {
+		t.Fatalf("len %d", len(bare))
+	}
+	if math.Abs(float64(bare[4].q.s)-1/0.7) > 1e-5 {
+		t.Fatalf("bare scale %g", bare[4].q.s)
+	}
+	if bare[0].q.s != 1 {
+		t.Fatal("body moved")
+	}
+	// q_norm keeps the stored scale. The Dawn step applies the gain.
+	kept := append(append([]layer{}, body...), layer{q: lin{s: 768}, k: lin{s: 0.7}, qn: []float32{0.5}})
+	settleQueryScale(kept)
+	if kept[4].q.s != 768 {
+		t.Fatalf("q_norm scale %g", kept[4].q.s)
+	}
+}
+
 func TestBuildLinFloat(t *testing.T) {
 	const q = "model.layers.0.self_attn.q_proj"
 	w := bf16bytes(

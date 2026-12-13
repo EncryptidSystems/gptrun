@@ -180,6 +180,9 @@ func (m model) finishReply(speed string) model {
 	if m.thought != "" && m.turns[i].thought == "" {
 		m.turns[i].thought = m.thought
 	}
+	if strings.TrimSpace(m.turns[i].thought) == strings.TrimSpace(m.turns[i].text) {
+		m.turns[i].thought = ""
+	}
 	m.thought = ""
 	return m
 }
@@ -228,6 +231,10 @@ func (m model) voteDown(i int) (model, tea.Cmd) {
 		return m, restoreCmd(cur.Name, pairs(m.turns))
 	}
 	if t.route == string(rhfl.Tool) || strings.TrimSpace(t.ask) == "" {
+		return m, nil
+	}
+	if !agent.SearchOn() {
+		m.note = "RHFL down  search is off"
 		return m, nil
 	}
 	m.busy = true

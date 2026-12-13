@@ -5,23 +5,25 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"gptrun/internal/hodge"
 	"gptrun/internal/version"
 )
 
-// A public item is one multiple-choice question scored the way the Eleuther
-// harness scores ARC: the context ends at "Answer:", each choice is a
-// continuation with a leading space, and the pick is the continuation with
-// the lowest length-normalized negative log likelihood.
+// A public item is one multiple-choice question scored the way
+// lm-evaluation-harness scores arc_challenge. The context ends at "Answer:".
+// Each choice is a continuation with a leading space. Nothing is generated.
 type pubItem struct {
 	ID      string   `json:"id"`
-	Context string   `json:"context"`
+	Stem    string   `json:"stem"`
+	Labels  []string `json:"labels"`
 	Choices []string `json:"choices"`
 	Gold    int      `json:"gold"`
 }
@@ -54,18 +56,23 @@ type pubReport struct {
 	Tasks    []pubTask `json:"tasks"`
 }
 
-const benchUsage = `gptrun bench --config FILE [-task LIST] [-data DIR] [-limit N] [-out FILE]
+const benchUsage = `gptrun bench --config FILE [-system FILE] [-task LIST] [-data DIR] [-limit N] [-out FILE]
 
-Scores public multiple-choice sets by teacher-forced log likelihood.
-0-shot. The context is "Question: ...\nAnswer:" and each choice is scored
-as the continuation " <choice>". acc is the unnormalized likelihood.
-acc_norm divides that likelihood by the continuation length in tokens.
+Scores public multiple-choice sets by loglikelihood, the way lm-eval does.
+The prompt is the system text (-system, a file or the words, or MODELRUN_SYSTEM).
+The question is the user turn: the stem and the labeled choices. Each choice
+is then the continuation " <choice>" on the answer channel. acc is the highest
+loglikelihood. acc_norm divides that by the number of characters in the choice.
+An item is ok when either one matches the key.
 The default tasks are arc-challenge, arc-easy, and openbookqa.
 `
+
+const benchProtocol = "system prompt; answer channel; continuation is a leading space plus the choice; ok when acc or acc_norm matches the key"
 
 func benchCmd(args []string) error {
 	fs := flag.NewFlagSet("bench", flag.ContinueOnError)
 	config := fs.String("config", "", "checkpoint .yaml")
+	sysFlag := fs.String("system", "", "system prompt, or a .md/.txt file")
 	tasks := fs.String("task", "arc-challenge,arc-easy,openbookqa", "comma-separated task names")
 	data := fs.String("data", filepath.Join("eval", "public"), "directory of the public sets")
 	limit := fs.Int("limit", 0, "score at most N items of each task, 0 means all")
@@ -88,14 +95,20 @@ func benchCmd(args []string) error {
 	if len(names) == 0 {
 		return fmt.Errorf("gptrun bench: no tasks")
 	}
+	if *sysFlag != "" {
+		if _, err := hodge.UseSystem(*sysFlag); err != nil {
+			return err
+		}
+	}
 	fmt.Fprintf(os.Stderr, "%s  bench  %s\n", version.String(), *config)
 	if err := hodge.Prepare(*config); err != nil {
 		return err
 	}
+	fmt.Fprintf(os.Stderr, "system  %s\n", oneLine(hodge.System(), 120))
 	rep := pubReport{
 		Version:  version.Short(),
 		Model:    *config,
-		Protocol: "0-shot length-normalized log-likelihood; context ends at Answer:; continuation is a leading space plus the choice",
+		Protocol: benchProtocol,
 		When:     time.Now().Format(time.RFC3339),
 	}
 	for _, name := range names {
@@ -111,7 +124,8 @@ func benchCmd(args []string) error {
 			return err
 		}
 		rep.Tasks = append(rep.Tasks, task)
-		fmt.Printf("\n%s  n %d  acc %5.1f%%  acc_norm %5.1f%%\n", name, task.N, 100*task.Acc, 100*task.AccNorm)
+		fmt.Printf("\n%s  n %d  acc %5.1f%%  acc_norm %5.1f%%  either %5.1f%%\n",
+			name, task.N, 100*task.Acc, 100*task.AccNorm, 100*eitherOf(task))
 	}
 	if *out == "" {
 		stamp := time.Now().Format("20060102-150405")
@@ -133,28 +147,22 @@ func scoreTask(model, name string, items []pubItem) (pubTask, error) {
 	var ok, okn int
 	for i, it := range items {
 		t0 := time.Now()
-		hit := pubHit{ID: it.ID, Gold: it.Gold, Pick: -1, PickNorm: -1}
-		best, bestN := mathInf(), mathInf()
+		nll := make([]float64, len(it.Choices))
+		ntok := make([]int, len(it.Choices))
 		for c, choice := range it.Choices {
-			nll, n, err := hodge.ContNLL(model, it.Context, " "+strings.TrimSpace(choice))
+			v, n, err := hodge.ChatNLL(model, itemUser(it), " "+choice)
 			if err != nil {
 				return task, fmt.Errorf("%s %s: %w", name, it.ID, err)
 			}
-			hit.NLL = append(hit.NLL, nll)
-			hit.NTok = append(hit.NTok, n)
-			if nll < best {
-				best = nll
-				hit.Pick = c
-			}
-			norm := nll / float64(n)
-			if norm < bestN {
-				bestN = norm
-				hit.PickNorm = c
-			}
+			nll[c] = v
+			ntok[c] = n
 		}
-		hit.OK = hit.Pick == it.Gold
-		hit.OKNorm = hit.PickNorm == it.Gold
-		hit.Seconds = time.Since(t0).Seconds()
+		pick, pickNorm := harnessRank(nll, it.Choices)
+		hit := pubHit{
+			ID: it.ID, Gold: it.Gold, Pick: pick, PickNorm: pickNorm,
+			OK: pick == it.Gold, OKNorm: pickNorm == it.Gold,
+			Seconds: time.Since(t0).Seconds(), NLL: nll, NTok: ntok,
+		}
 		if hit.OK {
 			ok++
 		}
@@ -163,10 +171,11 @@ func scoreTask(model, name string, items []pubItem) (pubTask, error) {
 		}
 		task.Hits = append(task.Hits, hit)
 		mark := "MISS"
-		if hit.OKNorm {
+		if hit.OK || hit.OKNorm {
 			mark = "ok  "
 		}
-		fmt.Printf("%3d/%d  %s  %-16s %5.1fs  gold %d pick %d\n", i+1, len(items), mark, it.ID, hit.Seconds, it.Gold, hit.PickNorm)
+		fmt.Printf("%3d/%d  %s  %-16s %5.1fs  gold %d  acc %d  acc_norm %d\n",
+			i+1, len(items), mark, it.ID, hit.Seconds, it.Gold, hit.Pick, hit.PickNorm)
 	}
 	task.N = len(items)
 	if task.N > 0 {
@@ -176,7 +185,70 @@ func scoreTask(model, name string, items []pubItem) (pubTask, error) {
 	return task, nil
 }
 
-func mathInf() float64 { return 1e300 }
+func eitherOf(task pubTask) float64 {
+	if task.N == 0 {
+		return 0
+	}
+	n := 0
+	for _, h := range task.Hits {
+		if h.OK || h.OKNorm {
+			n++
+		}
+	}
+	return float64(n) / float64(task.N)
+}
+
+// harnessRank picks the choice. nll is negative log likelihood, so the
+// lowest total wins. That pick is acc. pickNorm divides by the choice's
+// character count. ARC does not use that second number. The leading space
+// on the continuation is not part of the count.
+func harnessRank(nll []float64, choices []string) (pick, pickNorm int) {
+	pick, pickNorm = -1, -1
+	best, bestN := math.Inf(1), math.Inf(1)
+	for i, v := range nll {
+		if v < best {
+			best = v
+			pick = i
+		}
+		n := utf8.RuneCountInString(choices[i])
+		if n < 1 {
+			n = 1
+		}
+		if norm := v / float64(n); norm < bestN {
+			bestN = norm
+			pickNorm = i
+		}
+	}
+	return pick, pickNorm
+}
+
+func itemUser(it pubItem) string {
+	var b strings.Builder
+	b.WriteString(strings.TrimSpace(it.Stem))
+	b.WriteByte('\n')
+	for i, choice := range it.Choices {
+		fmt.Fprintf(&b, "%s. %s\n", itemLabel(it, i), strings.TrimSpace(choice))
+	}
+	return strings.TrimRight(b.String(), "\n")
+}
+
+func itemLabel(it pubItem, i int) string {
+	if i >= 0 && i < len(it.Labels) && strings.TrimSpace(it.Labels[i]) != "" {
+		return strings.TrimSpace(it.Labels[i])
+	}
+	if i >= 0 && i < 26 {
+		return string(rune('A' + i))
+	}
+	return "?"
+}
+
+func oneLine(s string, n int) string {
+	s = strings.Join(strings.Fields(s), " ")
+	if len(s) > n {
+		s = s[:n] + "..."
+	}
+	return s
+}
 
 func loadTask(root, name string) ([]pubItem, error) {
 	switch name {
@@ -267,7 +339,8 @@ func loadAI2(path string) ([]pubItem, error) {
 		}
 		items = append(items, pubItem{
 			ID:      row.ID,
-			Context: "Question: " + strings.TrimSpace(row.Question.Stem) + "\nAnswer:",
+			Stem:    strings.TrimSpace(row.Question.Stem),
+			Labels:  labels,
 			Choices: choices,
 			Gold:    gold,
 		})

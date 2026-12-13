@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 
 	"github.com/charmbracelet/bubbles/spinner"
@@ -16,6 +17,7 @@ import (
 	"gptrun/internal/catalog"
 	"gptrun/internal/generate"
 	"gptrun/internal/hodge"
+	"gptrun/internal/rag"
 	"gptrun/internal/rhfl"
 	"gptrun/internal/search"
 	"gptrun/internal/spell"
@@ -78,6 +80,8 @@ type toolMsg struct {
 	text  string
 }
 
+type thoughtMsg struct{ text string }
+
 type replaceMsg struct {
 	text  string
 	prior string
@@ -99,25 +103,31 @@ type voteMsg struct {
 }
 
 type model struct {
-	cur      catalog.Model
-	turns    []turn
-	skill    string
-	input    textarea.Model
-	spin     spinner.Model
-	busy     bool
-	width    int
-	height   int
-	status   string
-	opt      generate.Opt
-	stream   chan tea.Msg
-	scroll   int
-	loading  bool
-	loaded   bool
-	progress float64
-	escArmed bool
-	ask      string
-	note     string
-	thought  string // thought streaming before the answer
+	cur       catalog.Model
+	turns     []turn
+	skill     string
+	input     textarea.Model
+	spin      spinner.Model
+	busy      bool
+	width     int
+	height    int
+	status    string
+	opt       generate.Opt
+	stream    chan tea.Msg
+	scroll    int
+	loading   bool
+	library   bool
+	loaded    bool
+	progress  float64
+	escArmed  bool
+	ask       string
+	note      string
+	thought   string // thought streaming before the answer
+	menuAt    int
+	menuHold  bool   // Esc closed the slash menu for the current line
+	image     string // file attached to the next question
+	audio     string // wav attached to the next question
+	thinkNext bool   // /think with no question: the next question opens analysis
 }
 
 // RunFile starts chat for the checkpoint named by a config file.
@@ -226,6 +236,22 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.stream = msg
 		return m, waitStream(msg)
 	case progressMsg:
+		if read, total, ok := libraryRead(msg.text); ok {
+			if !m.library {
+				m.library = true
+				m.progress = 0
+			}
+			if total > 0 {
+				if f := float64(read) / float64(total); f > m.progress {
+					m.progress = f
+				}
+			}
+			m.status = msg.text
+			if m.stream != nil {
+				return m, waitStream(m.stream)
+			}
+			return m, nil
+		}
 		if f := progressOf(msg.text, m.cur.Layers); f > m.progress {
 			m.progress = f
 		}
@@ -243,6 +269,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.loaded = true
+		m.library = false
 		m.progress = 1
 		m.status = "ready"
 		return m, nil
@@ -334,6 +361,12 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, waitStream(m.stream)
 		}
 		return m, nil
+	case thoughtMsg:
+		m.thought += msg.text
+		if m.stream != nil {
+			return m, waitStream(m.stream)
+		}
+		return m, nil
 	case toolMsg:
 		label := msg.label
 		if label == "" {
@@ -355,6 +388,26 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.escArmed = false
 		}
 		switch msg.String() {
+		case "up":
+			if m.menuOpen() {
+				if m.menuAt > 0 {
+					m.menuAt--
+				}
+				return m, nil
+			}
+		case "down":
+			if m.menuOpen() {
+				if items := m.menuItems(); m.menuAt+1 < len(items) {
+					m.menuAt++
+				}
+				return m, nil
+			}
+		case "tab":
+			if it, ok := m.menuPick(); ok {
+				m.input.SetValue("/" + it.Name + " ")
+				m.menuAt = 0
+				return m, nil
+			}
 		case "ctrl+c":
 			if m.busy {
 				if m.status == "interrupted" {
@@ -367,6 +420,10 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			return m, tea.Quit
 		case "esc":
+			if m.menuOpen() {
+				m.menuHold = true
+				return m, nil
+			}
 			if m.escArmed {
 				return m, tea.Quit
 			}
@@ -400,6 +457,13 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if m.busy || m.loading || !m.loaded {
 				return m, nil
 			}
+			if m.menuOpen() {
+				var run bool
+				m, run = m.menuEnter()
+				if !run {
+					return m, nil
+				}
+			}
 			text := strings.TrimSpace(m.input.Value())
 			if text == "" {
 				return m, nil
@@ -407,6 +471,20 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			cur, ok := m.current()
 			if !ok {
 				return m, nil
+			}
+			think := m.thinkNext
+			if q, on := agent.TakeThink(text); on {
+				if q == "" {
+					m.thinkNext = true
+					m.input.Reset()
+					m.note = ""
+					m.turns = append(m.turns, turn{role: "user", text: "/think"})
+					m.turns = append(m.turns, turn{role: "assistant", text: "Thought is on for the next question."})
+					return m, nil
+				}
+				think = true
+				m.thinkNext = false
+				text = q
 			}
 			m.input.Reset()
 			m.note = ""
@@ -435,7 +513,22 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			if cur.Family == catalog.FamilyHodge {
 				m.thought = ""
-				return m, streamCmd(cur.Name, text, m.opt)
+				opt := m.opt
+				if think {
+					opt.Think = true
+					m.thinkNext = false
+				}
+				if m.image != "" {
+					opt.Image = m.image
+					m.turns = append(m.turns, turn{role: "tool", label: "image", text: m.image})
+					m.image = ""
+				}
+				if m.audio != "" {
+					opt.Audio = m.audio
+					m.turns = append(m.turns, turn{role: "tool", label: "audio", text: m.audio})
+					m.audio = ""
+				}
+				return m, streamCmd(cur.Name, text, opt)
 			}
 			return m, func() tea.Msg {
 				rep, err := generate.Run(cur.Name, text)
@@ -446,8 +539,13 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		}
 	}
+	prev := m.input.Value()
 	var cmd tea.Cmd
 	m.input, cmd = m.input.Update(msg)
+	if m.input.Value() != prev {
+		m.menuHold = false
+		m.menuAt = 0
+	}
 	return m, cmd
 }
 
@@ -472,6 +570,13 @@ func loadCmd(name string) tea.Cmd {
 				ch <- progressMsg{text: s}
 			})
 			err := hodge.Prepare(name)
+			if err == nil {
+				rag.OnProgress(func(read, total int64) {
+					ch <- progressMsg{text: fmt.Sprintf("library %d %d", read, total)}
+				})
+				rag.Preload()
+				rag.OnProgress(nil)
+			}
 			hodge.SetLog(nil)
 			ch <- loadedMsg{err: err}
 			if err == nil {
@@ -551,6 +656,12 @@ func faceStatus(s string) string {
 		return "Opening the checkpoint"
 	case strings.HasPrefix(s, "ready"):
 		return "Ready"
+	case strings.HasPrefix(s, "library "):
+		read, total, ok := libraryRead(s)
+		if !ok {
+			return "Opening the library"
+		}
+		return "Opening the library  " + sizeLabel(read) + " / " + sizeLabel(total)
 	case strings.HasPrefix(s, "prefill"), strings.HasPrefix(s, "prompt"):
 		return "Reading the prompt"
 	case strings.HasPrefix(s, "generated"):
@@ -563,6 +674,8 @@ func faceStatus(s string) string {
 		return "Model reloaded"
 	case strings.HasPrefix(s, "chat "):
 		return "Preparing chat"
+	case strings.HasPrefix(s, "reasoning"):
+		return "Writing the answer"
 	default:
 		return s
 	}
@@ -578,6 +691,9 @@ func streamCmd(name, text string, opt generate.Opt) tea.Cmd {
 			defer cancel()
 			agent.Arm(cancel)
 			defer agent.Arm(nil)
+			opt.Thought = func(s string) {
+				ch <- thoughtMsg{text: s}
+			}
 			hodge.SetLog(func(s string) {
 				select {
 				case ch <- statusMsg{text: s}:
@@ -587,14 +703,22 @@ func streamCmd(name, text string, opt generate.Opt) tea.Cmd {
 			defer hodge.SetLog(nil)
 			ask := func(user string) (string, error) {
 				var b strings.Builder
-				_, err := hodge.Continue(name, user, opt, func(s string) {
+				text, err := hodge.Continue(name, user, opt, func(s string) {
 					b.WriteString(s)
 					ch <- tokenMsg{text: s}
 				})
-				return b.String(), err
+				if strings.TrimSpace(text) != strings.TrimSpace(b.String()) {
+					ch <- replaceMsg{text: text}
+				}
+				return text, err
 			}
+			quietOpt := opt
+			quietOpt.Thought = nil
+			quietOpt.Image = ""
+			quietOpt.Audio = ""
+			quietOpt.Think = false
 			quiet := func(user string) (string, error) {
-				return hodge.Continue(name, user, opt, nil)
+				return hodge.Continue(name, user, quietOpt, nil)
 			}
 			runTools := func(reply string) (bool, error) {
 				box := vm.New()
@@ -609,8 +733,11 @@ func streamCmd(name, text string, opt generate.Opt) tea.Cmd {
 						ch <- replaceMsg{text: lead}
 					}
 					ch <- statusMsg{text: call.Tool + "…"}
-					label, out, ok := runTool(ctx, box, call)
-					if !ok {
+					label, out, ok := call.Tool, "", true
+					msg, refused := call.Refusal(text)
+					if refused {
+						out = msg
+					} else if label, out, ok = runTool(ctx, box, call); !ok {
 						break
 					}
 					ran = true
@@ -621,7 +748,10 @@ func streamCmd(name, text string, opt generate.Opt) tea.Cmd {
 					}
 					ch <- toolMsg{label: label, text: out}
 					next := agent.Wire(out)
-					if call.Tool != "exec" {
+					switch {
+					case refused:
+						next = msg
+					case call.Tool != "exec" || vm.Down(out):
 						next = agent.LookupWire(out)
 					}
 					reply, err = quiet(next)
@@ -633,6 +763,10 @@ func streamCmd(name, text string, opt generate.Opt) tea.Cmd {
 						err = aerr
 					} else if strings.TrimSpace(again) != "" {
 						ch <- tokenMsg{text: again}
+						if final := agent.Final(again); final != strings.TrimSpace(again) {
+							// ask streamed a tool call again; show words instead
+							ch <- replaceMsg{text: final}
+						}
 					}
 				}
 				if ran {
@@ -640,8 +774,60 @@ func streamCmd(name, text string, opt generate.Opt) tea.Cmd {
 				}
 				return ran, err
 			}
-			// The reply is the model's answer to the turn, streamed as it is
-			// written. No thought or route pass runs first.
+			// A capabilities model, when the checkpoint names one, chooses the
+			// pass before the reply. With none named, the reply is the
+			// model's answer, streamed as it is written.
+			// /think is already marked, so analysis is written and this pass
+			// is left for an unmarked question.
+			if !opt.Think {
+				if decided, sys, ok, rerr := generate.RouteCapabilities(name, text); ok {
+					if rerr != nil || hodge.Interrupted() || ctx.Err() != nil {
+						if rerr == nil {
+							rerr = hodge.ErrInterrupted
+						}
+						ch <- tokenMsg{done: true, err: rerr}
+						return
+					}
+					switch decided {
+					case agent.Fact:
+						ch <- statusMsg{text: "search…"}
+						prompt, sources, gerr := search.New().Ground(ctx, text, func(s string) {
+							ch <- statusMsg{text: s}
+						}, nil)
+						if hodge.Interrupted() || ctx.Err() != nil {
+							ch <- tokenMsg{done: true, err: hodge.ErrInterrupted}
+							return
+						}
+						shown := ""
+						err := gerr
+						if err == nil {
+							shown, err = generate.Shown(name, text, agent.Fact, prompt, sources, opt)
+						}
+						if shown = strings.TrimSpace(shown); shown != "" {
+							ch <- tokenMsg{text: shown}
+							ch <- routeMsg{kind: string(rhfl.Wiki)}
+						}
+						ch <- tokenMsg{done: true, err: err, speed: hodge.SpeedLine()}
+						return
+					case agent.Command:
+						callText, cerr := generate.ExecCall(name, text, opt)
+						if cerr == nil && agent.CallIn(callText) != nil {
+							_, err := runTools(callText)
+							ch <- tokenMsg{done: true, err: err, speed: hodge.SpeedLine()}
+							return
+						}
+					default:
+						if sys != "" {
+							shown, serr := generate.WithSystem(name, sys, text, opt)
+							if serr == nil && strings.TrimSpace(shown) != "" {
+								ch <- tokenMsg{text: strings.TrimSpace(shown)}
+							}
+							ch <- tokenMsg{done: true, err: serr, speed: hodge.SpeedLine()}
+							return
+						}
+					}
+				}
+			}
 			reply, err := ask(text)
 			speed := hodge.SpeedLine()
 			if err != nil || hodge.Interrupted() || ctx.Err() != nil {
@@ -651,35 +837,37 @@ func streamCmd(name, text string, opt generate.Opt) tea.Cmd {
 				ch <- tokenMsg{done: true, err: err, speed: speed}
 				return
 			}
-			kind, _ := rhfl.Of(text, reply)
-			switch kind {
-			case rhfl.Tool:
-				ran, rerr := runTools(reply)
-				err = rerr
-				if ran {
-					speed = hodge.SpeedLine()
-				}
-			case rhfl.Wiki:
-				prompt, sources, gerr := search.New().Ground(ctx, text, func(s string) {
-					ch <- statusMsg{text: s}
-				}, nil)
-				if hodge.Interrupted() || ctx.Err() != nil {
-					ch <- tokenMsg{done: true, err: hodge.ErrInterrupted, speed: speed}
-					return
-				}
-				corrected := ""
-				if gerr == nil && strings.TrimSpace(prompt) != "" {
-					corrected, err = hodge.Continue(name, prompt, generate.Greedy(opt), nil)
-					if err == nil {
-						corrected = search.Settle(text, prompt, corrected)
+			if !opt.Think {
+				kind, _ := rhfl.Of(text, reply)
+				switch kind {
+				case rhfl.Tool:
+					ran, rerr := runTools(reply)
+					err = rerr
+					if ran {
+						speed = hodge.SpeedLine()
 					}
-				}
-				if s := strings.TrimSpace(sources); s != "" && corrected != "" {
-					corrected += "\n\n" + s
-				}
-				if strings.TrimSpace(corrected) != "" {
-					speed = hodge.SpeedLine()
-					ch <- replaceMsg{text: corrected, prior: reply, route: string(rhfl.Wiki)}
+				case rhfl.Wiki:
+					prompt, sources, gerr := search.New().Ground(ctx, text, func(s string) {
+						ch <- statusMsg{text: s}
+					}, nil)
+					if hodge.Interrupted() || ctx.Err() != nil {
+						ch <- tokenMsg{done: true, err: hodge.ErrInterrupted, speed: speed}
+						return
+					}
+					corrected := ""
+					if gerr == nil && strings.TrimSpace(prompt) != "" {
+						corrected, err = hodge.Continue(name, prompt, generate.Greedy(opt), nil)
+						if err == nil {
+							corrected = search.Settle(text, prompt, corrected)
+						}
+					}
+					if s := strings.TrimSpace(sources); s != "" && corrected != "" {
+						corrected += "\n\n" + s
+					}
+					if strings.TrimSpace(corrected) != "" {
+						speed = hodge.SpeedLine()
+						ch <- replaceMsg{text: corrected, prior: reply, route: string(rhfl.Wiki)}
+					}
 				}
 			}
 			ch <- tokenMsg{done: true, err: err, speed: speed}
@@ -823,6 +1011,12 @@ func (m model) stateLine(width int) string {
 	if m.note != "" {
 		return dimStyle.Render(clip(m.note, width))
 	}
+	if m.image != "" {
+		return dimStyle.Render(clip("Image  "+m.image, width))
+	}
+	if m.audio != "" {
+		return dimStyle.Render(clip("Audio  "+m.audio, width))
+	}
 	if m.skill != "" {
 		return dimStyle.Render(clip("Skill  "+m.skill, width))
 	}
@@ -858,7 +1052,7 @@ func (m model) scrollLimit() int {
 	}
 	box := frame.Width(width - 4).Render(m.input.View())
 	boxH := strings.Count(box, "\n") + 1
-	viewH := room - boxH - 1
+	viewH := room - boxH - 1 - m.menuHeight(width)
 	if viewH < 1 {
 		viewH = 1
 	}
@@ -906,6 +1100,13 @@ func (m model) viewChat(room int) string {
 		return m.loadingView(width, room, m.speaker())
 	}
 	box, viewH := m.chatBox(width)
+	menu := m.menuView(width)
+	if menu != "" {
+		viewH -= strings.Count(menu, "\n") + 1
+		if viewH < 1 {
+			viewH = 1
+		}
+	}
 	lines := m.transcript(width)
 	scroll := m.scroll
 	if limit := len(lines) - viewH; scroll > limit {
@@ -929,7 +1130,11 @@ func (m model) viewChat(room int) string {
 	for len(shown) < viewH {
 		shown = append(shown, "")
 	}
-	return strings.Join(shown, "\n") + "\n\n" + box
+	body := strings.Join(shown, "\n")
+	if menu != "" {
+		body += "\n" + menu
+	}
+	return body + "\n\n" + box
 }
 
 func (m model) loadingView(width, room int, name string) string {
@@ -944,7 +1149,11 @@ func (m model) loadingView(width, room int, name string) string {
 		if roomN < 4 {
 			roomN = 4
 		}
-		lines = append(lines, mark+"  "+titleStyle.Render(clip("Loading "+name, roomN)))
+		title := "Loading " + name
+		if m.library {
+			title = "Loading library"
+		}
+		lines = append(lines, mark+"  "+titleStyle.Render(clip(title, roomN)))
 		lines = append(lines, "")
 		lines = append(lines, m.barLine(width))
 		lines = append(lines, "")
@@ -970,6 +1179,34 @@ func (m model) loadingView(width, room int, name string) string {
 		lines = lines[:room]
 	}
 	return strings.Join(lines, "\n")
+}
+
+func libraryRead(s string) (read, total int64, ok bool) {
+	if !strings.HasPrefix(s, "library ") {
+		return 0, 0, false
+	}
+	if _, err := fmt.Sscanf(s, "library %d %d", &read, &total); err != nil || total <= 0 {
+		return 0, 0, false
+	}
+	return read, total, true
+}
+
+func sizeLabel(n int64) string {
+	const (
+		kb = 1024
+		mb = 1024 * kb
+		gb = 1024 * mb
+	)
+	switch {
+	case n >= gb:
+		return fmt.Sprintf("%.1f GB", float64(n)/float64(gb))
+	case n >= mb:
+		return fmt.Sprintf("%.0f MB", float64(n)/float64(mb))
+	case n >= kb:
+		return fmt.Sprintf("%.0f KB", float64(n)/float64(kb))
+	default:
+		return fmt.Sprintf("%d B", n)
+	}
 }
 
 func (m model) barLine(width int) string {
@@ -1050,7 +1287,7 @@ func (m model) emptyTranscript(wrapAt int) []string {
 	for _, line := range wrapText("Enter sends. Shift+Enter starts a new line.", wrapAt) {
 		lines = append(lines, dimStyle.Render(line))
 	}
-	hint := "Ask a question.  /tools   /skills   /skill name   /system"
+	hint := "Ask a question.  /think reasons first.  / opens the menu"
 	if m.skill != "" {
 		hint = "Skill " + m.skill + " is on.  " + hint
 	}
@@ -1114,9 +1351,124 @@ func (m model) verb(name, arg string) (model, string, error) {
 			return m, "", err
 		}
 		return m, text, nil
+	case "image":
+		arg = strings.Trim(arg, "\"")
+		if arg == "" {
+			m.image = ""
+			return m, "Image off.", nil
+		}
+		st, err := os.Stat(arg)
+		if err != nil || st.IsDir() {
+			return m, "", fmt.Errorf("no image %s", arg)
+		}
+		m.image = arg
+		return m, "Image " + arg + ". It goes with the next question.", nil
+	case "audio":
+		arg = strings.Trim(arg, "\"")
+		if arg == "" {
+			m.audio = ""
+			return m, "Audio off.", nil
+		}
+		st, err := os.Stat(arg)
+		if err != nil || st.IsDir() {
+			return m, "", fmt.Errorf("no audio %s", arg)
+		}
+		m.audio = arg
+		return m, "Audio " + arg + ". It goes with the next question.", nil
 	default:
 		return m, "", nil
 	}
+}
+
+func (m model) slashQuery() (string, bool) {
+	if m.menuHold || m.busy || m.loading || !m.loaded {
+		return "", false
+	}
+	s := m.input.Value()
+	if s == "" || s[0] != '/' {
+		return "", false
+	}
+	if strings.ContainsAny(s, " \t\n") {
+		return "", false
+	}
+	return s, true
+}
+
+func (m model) menuItems() []agent.SlashItem {
+	q, on := m.slashQuery()
+	if !on {
+		return nil
+	}
+	return agent.FilterSlash(q)
+}
+
+func (m model) menuOpen() bool {
+	return len(m.menuItems()) > 0
+}
+
+func (m model) menuPick() (agent.SlashItem, bool) {
+	items := m.menuItems()
+	if len(items) == 0 {
+		return agent.SlashItem{}, false
+	}
+	i := m.menuAt
+	if i < 0 || i >= len(items) {
+		i = 0
+	}
+	return items[i], true
+}
+
+// menuEnter fills a command that still needs an argument. A finished command
+// is left for Enter to run. run is false when the line should stay in the box.
+func (m model) menuEnter() (model, bool) {
+	it, ok := m.menuPick()
+	if !ok {
+		return m, true
+	}
+	name := "/" + it.Name
+	if it.TakesArg {
+		m.input.SetValue(name + " ")
+		m.menuAt = 0
+		return m, false
+	}
+	if !strings.EqualFold(strings.TrimSpace(m.input.Value()), name) {
+		m.input.SetValue(name)
+	}
+	return m, true
+}
+
+func (m model) menuHeight(width int) int {
+	s := m.menuView(width)
+	if s == "" {
+		return 0
+	}
+	return strings.Count(s, "\n") + 1
+}
+
+func (m model) menuView(width int) string {
+	items := m.menuItems()
+	if len(items) == 0 {
+		return ""
+	}
+	var lines []string
+	at := m.menuAt
+	if at < 0 || at >= len(items) {
+		at = 0
+	}
+	for i, it := range items {
+		mark := "  "
+		style := dimStyle
+		if i == at {
+			mark = "› "
+			style = accent
+		}
+		line := mark + "/" + it.Name
+		if it.Hint != "" {
+			line += "   " + it.Hint
+		}
+		lines = append(lines, style.Render(clip(line, width)))
+	}
+	return strings.Join(lines, "\n")
 }
 
 func runTool(ctx context.Context, box *vm.Client, call *agent.Call) (label, out string, ok bool) {

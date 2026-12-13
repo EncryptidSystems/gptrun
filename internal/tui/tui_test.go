@@ -68,6 +68,50 @@ func TestMouseWheel(t *testing.T) {
 	}
 }
 
+func TestSlashMenu(t *testing.T) {
+	m := newModel(catalog.Model{Name: "hodge", Family: catalog.FamilyHodge}, generate.Opt{})
+	m.loaded = true
+	m.width = 80
+	m.height = 32
+	m.input.Focus()
+	next, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'/'}})
+	m = next.(model)
+	view := m.View()
+	if !strings.Contains(view, "/tools") || !strings.Contains(view, "/image") {
+		t.Fatalf("menu\n%s", view)
+	}
+	next, _ = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	m = next.(model)
+	if !strings.Contains(m.View(), "exec") {
+		t.Fatalf("tools did not run\n%s", m.View())
+	}
+
+	m = newModel(catalog.Model{Name: "hodge", Family: catalog.FamilyHodge}, generate.Opt{})
+	m.loaded = true
+	m.width = 80
+	m.height = 32
+	m.input.Focus()
+	for _, r := range []rune{'/', 'i', 'm'} {
+		next, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
+		m = next.(model)
+	}
+	view = m.View()
+	if strings.Contains(view, "/tools") {
+		t.Fatalf("tools still listed\n%s", view)
+	}
+	if !strings.Contains(view, "/image") {
+		t.Fatalf("image missing\n%s", view)
+	}
+	next, _ = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	m = next.(model)
+	if got := m.input.Value(); got != "/image " {
+		t.Fatalf("complete %q", got)
+	}
+	if m.menuOpen() {
+		t.Fatal("menu stays open after the command is filled")
+	}
+}
+
 func TestEscHintWhenIdle(t *testing.T) {
 	m := newModel(catalog.Model{Name: "hodge", Family: catalog.FamilyHodge}, generate.Opt{})
 	m.loaded = true
@@ -164,6 +208,40 @@ func TestProgressMovesForward(t *testing.T) {
 	}
 }
 
+func TestLibraryLoadResetsTheBar(t *testing.T) {
+	m := newModel(catalog.Model{Name: "hodge", Family: catalog.FamilyHodge, Layers: 4}, generate.Opt{})
+	m.loading = true
+	m.progress = 1
+	m.status = "ready hodge  4 layers  hidden 8"
+	m.width = 40
+	m.height = 24
+	next, _ := m.Update(progressMsg{text: "library 0 1000"})
+	got := next.(model)
+	if !got.library || !got.loading || got.progress != 0 {
+		t.Fatalf("library %v loading %v progress %v", got.library, got.loading, got.progress)
+	}
+	next, _ = got.Update(progressMsg{text: "library 400 1000"})
+	got = next.(model)
+	if got.progress < 0.39 || got.progress > 0.41 {
+		t.Fatalf("%v", got.progress)
+	}
+	view := got.View()
+	if !strings.Contains(view, "Loading library") || !strings.Contains(view, "40%") || !strings.Contains(view, "Opening the library") {
+		t.Fatalf("%s", view)
+	}
+	next, _ = got.Update(progressMsg{text: "library 100 1000"})
+	if next.(model).progress < 0.39 {
+		t.Fatalf("rewound to %v", next.(model).progress)
+	}
+	if progressOf("library 400 1000", 4) != -1 {
+		t.Fatal("library line moved the checkpoint bar")
+	}
+	label := faceStatus("library 50000000 1300000000")
+	if !strings.Contains(label, "Opening the library") || !strings.Contains(label, "MB") || !strings.Contains(label, "GB") {
+		t.Fatal(label)
+	}
+}
+
 func TestLoadProgressNeverRewinds(t *testing.T) {
 	m := newModel(catalog.Model{Name: "hodge", Family: catalog.FamilyHodge, Layers: 4}, generate.Opt{})
 	var next tea.Model = m
@@ -253,7 +331,21 @@ func TestThumbUp(t *testing.T) {
 	}
 }
 
+func TestThumbDownSearchOff(t *testing.T) {
+	t.Setenv("MODELRUN_SEARCH_TOOL", "")
+	m := ratedModel()
+	next, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'d'}, Alt: true})
+	if cmd != nil {
+		t.Fatal("looked up with search off")
+	}
+	got := next.(model)
+	if got.turns[1].vote != -1 || got.turns[1].text != "Hello there" || got.busy {
+		t.Fatalf("%#v busy %v", got.turns[1], got.busy)
+	}
+}
+
 func TestThumbDownLooksUp(t *testing.T) {
+	t.Setenv("MODELRUN_SEARCH_TOOL", "on")
 	m := ratedModel()
 	next, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'d'}, Alt: true})
 	if cmd == nil {

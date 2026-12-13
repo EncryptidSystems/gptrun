@@ -9,7 +9,7 @@ func TestRouteOf(t *testing.T) {
 	if got := RouteOf("The question asks who holds an office.\nfact"); got != Fact {
 		t.Fatalf("last %q", got)
 	}
-	if got := RouteOf("recipe."); got != Recipe {
+	if got := RouteOf("recipe."); got != Talk {
 		t.Fatalf("recipe %q", got)
 	}
 	if got := RouteOf("route: command"); got != Command {
@@ -48,10 +48,10 @@ func TestFactWhenUnnamed(t *testing.T) {
 	if Named("Paris is the capital.") {
 		t.Fatal("prose")
 	}
-	if !RouteOnly("Recipe.") || !RouteOnly("Fact") {
+	if RouteOnly("Recipe.") || !RouteOnly("Fact") {
 		t.Fatal("label")
 	}
-	if RouteOnly("Preheat the oven to 350.") || FactWhenUnnamed("How do I make a banana cream pie", "Preheat the oven.") {
+	if RouteOnly("Preheat the oven to 350.") {
 		t.Fatal("method")
 	}
 }

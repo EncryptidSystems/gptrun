@@ -37,7 +37,7 @@ func TestSampledExact(t *testing.T) {
 			"Notes:\nColumbia, Maryland: Columbia is a census-designated place in Howard County, Maryland. " +
 			"It is a planned community of ten villages.\nQuestion: " + q},
 	}
-	route := []Turn{{Role: "system", Content: agent.RecipeSystem}, {Role: "user", Content: q}}
+	route := []Turn{{Role: "system", Content: agent.CommandSystem}, {Role: "user", Content: q}}
 	opt := Opt{N: 200, ConfigSample: true}
 	defer func() { testSeed, testExact = 0, false }()
 	shelf := m.gpu.shelf
@@ -45,7 +45,7 @@ func TestSampledExact(t *testing.T) {
 		// The TUI's path.
 		m.gpu.kv, m.gpu.shelf, shelf.cur = nil, shelf, nil
 		testSeed, testExact = 0, false
-		if err := m.warm([]string{agent.RecipeSystem, systemFor(m)}); err != nil {
+		if err := m.warm([]string{agent.CommandSystem, systemFor(m)}); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := m.transcript(route, Opt{N: 16, Temp: 0, TempSet: true}, nil); err != nil {

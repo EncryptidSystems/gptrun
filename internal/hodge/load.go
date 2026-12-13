@@ -542,6 +542,24 @@ func vec(t map[string]got, name string, n int, optional bool) ([]float32, error)
 	return w, nil
 }
 
+// vecAny is an optional vector that keeps an all-ones gain. q_norm and k_norm
+// are a per-head RMS even when every weight is 1. The sub-norm unit skip is
+// vec, and it does not apply here.
+func vecAny(t map[string]got, name string, n int) ([]float32, error) {
+	g, ok := t[name]
+	if !ok {
+		return nil, nil
+	}
+	w, err := bf16s(g.b)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", name, err)
+	}
+	if n > 0 && len(w) != n {
+		return nil, fmt.Errorf("%s has %d values, want %d", name, len(w), n)
+	}
+	return w, nil
+}
+
 type layer struct {
 	attnN, ffnN []float32
 	attnS, ffnS []float32

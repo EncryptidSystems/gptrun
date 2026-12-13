@@ -6,6 +6,9 @@
 //	POST /api/show
 //	POST /api/chat
 //	POST /api/generate
+//	GET  /api/memory
+//	POST /api/memory
+//	DELETE /api/memory
 package api
 
 import (
@@ -23,7 +26,6 @@ import (
 	build "gptrun/internal/version"
 )
 
-
 // Handler serves the API.
 func Handler() http.Handler {
 	mux := http.NewServeMux()
@@ -33,7 +35,17 @@ func Handler() http.Handler {
 	mux.HandleFunc("POST /api/show", show)
 	mux.HandleFunc("POST /api/chat", chat)
 	mux.HandleFunc("POST /api/generate", gen)
-	return mux
+	mux.HandleFunc("/api/memory", memory)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Access-Control-Allow-Origin", "*")
+		w.Header().Set("Access-Control-Allow-Headers", "Content-Type")
+		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
+		if r.Method == http.MethodOptions {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		mux.ServeHTTP(w, r)
+	})
 }
 
 func version(w http.ResponseWriter, _ *http.Request) {
@@ -41,7 +53,7 @@ func version(w http.ResponseWriter, _ *http.Request) {
 }
 
 func tags(w http.ResponseWriter, _ *http.Request) {
-	all, err := catalog.List()
+	all, err := catalog.Speakers()
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
@@ -95,10 +107,17 @@ func show(w http.ResponseWriter, r *http.Request) {
 	if name == "" {
 		name = req.Model
 	}
-	m, ok, err := catalog.Get(name)
+	m, ok, err := catalog.Speaker(name)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
+	}
+	if !ok {
+		m, ok, err = catalog.Get(name)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
 	}
 	if !ok {
 		http.Error(w, "no model "+name, http.StatusNotFound)
@@ -315,6 +334,9 @@ func writeGenErr(w http.ResponseWriter, err error) {
 }
 
 func filesOf(name string) (string, string) {
+	if m, ok, err := catalog.Speaker(name); err == nil && ok {
+		return m.Tokenizer, m.TokenizerConfig
+	}
 	if m, err := catalog.Load(name); err == nil {
 		return m.Tokenizer, m.TokenizerConfig
 	}

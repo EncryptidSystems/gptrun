@@ -1,6 +1,7 @@
 package vm
 
 import (
+	"context"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -47,5 +48,16 @@ func TestExecOpensSandbox(t *testing.T) {
 	want := []string{"initialize", "initialized", "list_hosts", "sandbox_open", "sandbox_exec"}
 	if strings.Join(seen, ",") != strings.Join(want, ",") {
 		t.Fatalf("seen %v", seen)
+	}
+}
+
+func TestDownReadsTheUnreachableGuest(t *testing.T) {
+	c := &Client{Endpoint: "http://127.0.0.1:1/mcp"}
+	out, _ := c.Exec(context.Background(), "df -h")
+	if !Down(out) {
+		t.Fatalf("Down(%q) is false", out)
+	}
+	if Down("Filesystem  Size  Used\n/dev/vda1  20G  8G") {
+		t.Fatal("Down on real output")
 	}
 }

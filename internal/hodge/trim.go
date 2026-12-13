@@ -43,7 +43,8 @@ func (m *Model) render(sys string, turns []Turn) ([]int, error) {
 			if first {
 				use = sys
 			}
-			ids = append(ids, turnIDs(m.tok, m.kind, m.bos, use, t.Content, first)...)
+			// Ask is the question when Content has notes or a basin in front.
+			ids = append(ids, m.idsFor(m.bos, use, t.Content, first, m.opensAnswer(t))...)
 			first = false
 		case "assistant":
 			ids = append(ids, m.pieces(t.Content)...)
@@ -149,17 +150,20 @@ func (m *Model) nextTurn(user string, reserve int) ([]int, error) {
 // nextTurnAt is nextTurn. recall reads one forgotten basin into the leftover
 // tokens. A stored answer does not: the text being saved was already written.
 func (m *Model) nextTurnAt(user string, reserve int, recall bool) ([]int, error) {
+	// The channel is /think. A greeting and a recalled basin
+	// do not open analysis on their own.
+	m.direct = m.reason && !m.think
 	// A message that would not fit even an empty chat is refused before the
 	// chat is touched: a long paste does not cost the conversation. The check
 	// uses the text the person sent. A recalled basin is added only when the
 	// leftover tokens can hold it.
-	alone := turnIDs(m.tok, m.kind, m.bos, systemFor(m), user, true)
+	alone := m.idsFor(m.bos, systemFor(m), user, true, m.direct)
 	if len(alone)+reserve > m.ctxLen() {
 		// Longer than the window: the head goes into the chat's
 		// holonomy–eikonal field, the tail stays as the turn.
 		if short, ok := m.overflowUser(user, reserve); ok {
 			user = short
-			alone = turnIDs(m.tok, m.kind, m.bos, systemFor(m), user, true)
+			alone = m.idsFor(m.bos, systemFor(m), user, true, m.direct)
 		}
 	}
 	if len(alone)+reserve > m.ctxLen() {
@@ -170,7 +174,7 @@ func (m *Model) nextTurnAt(user string, reserve int, recall bool) ([]int, error)
 		if recall {
 			text = m.earlierHES(user, reserve)
 		}
-		ids := m.turnFor(text)
+		ids := m.turnRouted(text, m.direct)
 		if chat.pos+len(ids)+reserve <= m.ctxLen() {
 			if recall {
 				promptedUser = text
@@ -194,10 +198,20 @@ func (m *Model) nextTurnAt(user string, reserve int, recall bool) ([]int, error)
 }
 
 // turnFor is user's turn in the chat as it stands: the first carries the
-// system prompt.
+// system prompt. The channel follows this string.
 func (m *Model) turnFor(user string) []int {
 	if chat.pos == 0 {
-		return turnIDs(m.tok, m.kind, m.bos, systemFor(m), user, true)
+		return m.userIDs(m.bos, systemFor(m), user, true)
 	}
-	return turnIDs(m.tok, m.kind, nil, "", user, false)
+	return m.userIDs(nil, "", user, false)
+}
+
+// turnRouted is the turn in the chat as it stands. direct was chosen from
+// the person's question. body is what the model reads, including notes and
+// a recalled basin.
+func (m *Model) turnRouted(body string, direct bool) []int {
+	if chat.pos == 0 {
+		return m.idsFor(m.bos, systemFor(m), body, true, direct)
+	}
+	return m.idsFor(nil, "", body, false, direct)
 }

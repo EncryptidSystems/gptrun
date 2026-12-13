@@ -24,8 +24,8 @@ import (
 //	 "want":["Canberra"],"forbid":["Sydney"]}
 //
 // route is the route the reply should take (fact: it led to a lookup;
-// command: it led to a tool call; talk: it stood as written; recipe is
-// answered as talk; "any" or empty skips it). Every entry of want must be in the answer as a
+// command: it led to a tool call; talk: it stood as written;
+// "any" or empty skips it). Every entry of want must be in the answer as a
 // whole word, case ignored; "a|b" takes either. No entry of forbid may be.
 type evalCase struct {
 	ID     string   `json:"id"`
@@ -205,7 +205,7 @@ func readEvalSet(path string) ([]evalCase, error) {
 			return nil, fmt.Errorf("%s:%d: id %q twice", path, n, c.ID)
 		}
 		switch c.Route {
-		case "", "any", string(agent.Fact), string(agent.Recipe), string(agent.Command), string(agent.Talk):
+		case "", "any", string(agent.Fact), string(agent.Command), string(agent.Talk):
 		default:
 			return nil, fmt.Errorf("%s:%d: route %q", path, n, c.Route)
 		}

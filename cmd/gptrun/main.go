@@ -96,6 +96,8 @@ func run(args []string) error {
 		hodge.SetLog(func(s string) { fmt.Fprintln(os.Stderr, s) })
 		fmt.Println(version.String(), "serving on", addr)
 		return http.ListenAndServe(addr, api.Handler())
+	case "-system", "--system", "-n", "-temp", "-top-p", "-config", "--config", "-chat", "--chat", "-memory", "--memory", "-image", "--image", "-audio", "--audio", "-hes", "--hes":
+		return run(append([]string{"run"}, args...))
 	case "run":
 		name, prompt, config, opt, err := parseRun(args[1:])
 		if err != nil {
@@ -136,18 +138,62 @@ func run(args []string) error {
 }
 
 // answer is the reply `gptrun run` prints for prompt and the route it
-// took. The prompt goes straight to chat; no think pass runs first. A chat
-// reply that turns out to need a tool gets one when tools is set (the reply
-// otherwise stands, and the route still says command), and one that needs a
-// lookup gets one. status hears progress lines.
+// took. A capabilities file, when the checkpoint names one, chooses fact,
+// command, talk, or one stored prompt before the reply. With none named,
+// the prompt goes straight to chat. /think writes the analysis channel and
+// that reply stands: the capabilities file does not replace it with a
+// stored prompt, a lookup, or a tool. A chat reply that turns out to need a
+// tool gets one when tools is set (the reply otherwise stands, and the
+// route still says command), and one that needs a lookup gets one.
+// status hears progress lines.
 func answer(name, config, prompt string, opt generate.Opt, tools bool, status func(string)) (string, agent.Route, error) {
 	target := name
 	if config != "" {
 		target = config
 	}
+	if q, on := agent.TakeThink(prompt); on {
+		if strings.TrimSpace(q) == "" {
+			return "", agent.Talk, fmt.Errorf("/think needs a question")
+		}
+		prompt = q
+		opt.Think = true
+	}
 	if fixed, ok := spell.Adapt(tokenizerOf(name, config), prompt); ok {
 		status("spell  " + fixed)
 		prompt = fixed
+	}
+	// /think is the analysis turn. Capabilities run on an unmarked question.
+	if !opt.Think {
+		if route, sys, ok, err := generate.RouteCapabilities(target, prompt); ok {
+			if err != nil {
+				return "", agent.Talk, err
+			}
+			switch route {
+			case agent.Fact:
+				status("search…")
+				user, sources, gerr := search.New().Ground(context.Background(), prompt, status, nil)
+				if gerr != nil {
+					return "", agent.Fact, gerr
+				}
+				shown, serr := generate.Shown(target, prompt, agent.Fact, user, sources, opt)
+				return shown, agent.Fact, serr
+			case agent.Command:
+				callText, cerr := generate.ExecCall(target, prompt, opt)
+				if cerr != nil {
+					return "", agent.Command, cerr
+				}
+				if !tools || agent.CallIn(callText) == nil {
+					return callText, agent.Command, nil
+				}
+				text, terr := toolTurns(target, config, prompt, callText, opt)
+				return text, agent.Command, terr
+			default:
+				if sys != "" {
+					shown, serr := generate.WithSystem(target, sys, prompt, opt)
+					return shown, agent.Talk, serr
+				}
+			}
+		}
 	}
 	turns := []generate.Turn{{Role: "user", Content: prompt}}
 	var rep generate.Reply
@@ -161,6 +207,9 @@ func answer(name, config, prompt string, opt generate.Opt, tools bool, status fu
 		return "", agent.Talk, err
 	}
 	text := rep.Text
+	if opt.Think {
+		return text, agent.Talk, nil
+	}
 	switch kind, _ := rhfl.Of(prompt, text); kind {
 	case rhfl.Tool:
 		if !tools {
@@ -210,7 +259,13 @@ func tokenizerOf(name, config string) string {
 			return m.Tokenizer
 		}
 	}
+	if m, ok, err := catalog.Speaker(name); err == nil && ok {
+		return m.Tokenizer
+	}
 	if m, ok, err := catalog.Get(name); err == nil && ok {
+		return m.Tokenizer
+	}
+	if m, err := catalog.Load(name); err == nil {
 		return m.Tokenizer
 	}
 	return ""
@@ -231,23 +286,30 @@ func toolTurns(target, config, question, reply string, opt generate.Opt) (string
 			break
 		}
 		fmt.Fprintf(os.Stderr, "%s…\n", call.Tool)
-		var out string
-		switch call.Tool {
-		case "exec":
-			out, _ = box.Exec(ctx, call.Cmd())
-			out = "$ " + call.Cmd() + "\n" + out
-		case "search":
-			out, _ = web.Search(ctx, call.Query(), call.Source())
-		case "gather":
-			out, _ = web.Gather(ctx, call.URL())
-		default:
-			return text, nil
+		var out, next string
+		if msg, refused := call.Refusal(question); refused {
+			out, next = msg, msg
+		} else {
+			switch call.Tool {
+			case "exec":
+				out, _ = box.Exec(ctx, call.Cmd())
+				out = "$ " + call.Cmd() + "\n" + out
+				next = agent.Wire(out)
+				if vm.Down(out) {
+					// No guest: another call would fail the same way.
+					next = agent.LookupWire(out)
+				}
+			case "search":
+				out, _ = web.Search(ctx, call.Query(), call.Source())
+				next = agent.LookupWire(out)
+			case "gather":
+				out, _ = web.Gather(ctx, call.URL())
+				next = agent.LookupWire(out)
+			default:
+				return text, nil
+			}
 		}
 		fmt.Fprintf(os.Stderr, "%s\n", out)
-		next := agent.Wire(out)
-		if call.Tool != "exec" {
-			next = agent.LookupWire(out)
-		}
 		turns = append(turns, generate.Turn{Role: "user", Content: next})
 		var rep generate.Reply
 		var err error
@@ -263,7 +325,7 @@ func toolTurns(target, config, question, reply string, opt generate.Opt) (string
 		turns = append(turns, generate.Turn{Role: "assistant", Content: text})
 	}
 	if agent.CallIn(text) == nil {
-		return agent.WithoutCall(text), nil
+		return agent.Final(text), nil
 	}
 	turns = append(turns, generate.Turn{Role: "user", Content: "Answer the person in plain words. Do not use JSON."})
 	var rep generate.Reply
@@ -276,7 +338,7 @@ func toolTurns(target, config, question, reply string, opt generate.Opt) (string
 	if err != nil {
 		return "", err
 	}
-	return rep.Text, nil
+	return agent.Final(rep.Text), nil
 }
 
 func verbText(prompt string) (string, bool) {
@@ -396,6 +458,15 @@ func parseRun(args []string) (name, prompt, config string, opt generate.Opt, err
 			}
 			opt.Image = args[i+1]
 			i += 2
+		case "-audio", "--audio":
+			if i+1 >= len(args) {
+				return "", "", "", opt, fmt.Errorf("gptrun run: -audio needs a wav file")
+			}
+			if _, e := os.Stat(args[i+1]); e != nil {
+				return "", "", "", opt, fmt.Errorf("gptrun run: -audio: %w", e)
+			}
+			opt.Audio = args[i+1]
+			i += 2
 		case "-hes", "--hes":
 			if i+1 >= len(args) {
 				return "", "", "", opt, fmt.Errorf("gptrun run: -hes needs a state file (made on first use)")
@@ -434,9 +505,15 @@ func list() error {
 }
 
 func show(name string) error {
-	m, ok, err := catalog.Get(name)
+	m, ok, err := catalog.Speaker(name)
 	if err != nil {
 		return err
+	}
+	if !ok {
+		m, ok, err = catalog.Get(name)
+		if err != nil {
+			return err
+		}
 	}
 	if !ok {
 		return fmt.Errorf("no model %q", name)
@@ -451,6 +528,9 @@ func show(name string) error {
 	if m.Bytes > 0 {
 		fmt.Printf("bytes    %d\n", m.Bytes)
 	}
+	if m.Harness != "" {
+		fmt.Printf("harness  %s\n", m.Harness)
+	}
 	if m.Path != "" {
 		fmt.Printf("path     %s\n", m.Path)
 	}
@@ -463,6 +543,8 @@ func reportMark(name, config, text string) {
 		if m, err := catalog.Load(config); err == nil {
 			tok, cfg = m.Tokenizer, m.TokenizerConfig
 		}
+	} else if m, ok, err := catalog.Speaker(name); err == nil && ok {
+		tok, cfg = m.Tokenizer, m.TokenizerConfig
 	} else if m, err := catalog.Load(name); err == nil {
 		tok, cfg = m.Tokenizer, m.TokenizerConfig
 	} else if m, ok, err := catalog.Get(name); err == nil && ok {
@@ -514,7 +596,8 @@ on Dawn, limbs included. A dense bf16 linear is dense.wgsl. LUT kernels are the
 WGSL files Dawn loads as written. The config stamp model_type is not the runtime name.
 
   gptrun list
-  gptrun run [-n N] [-temp T] [-top-p P] [-system TEXT] [-chat FORMAT] [-image FILE] [-memory FILE] [-hes STATE] --config FILE [text]
+  gptrun [-system FILE] run [-n N] [-temp T] [-top-p P] [-chat FORMAT] [-image FILE] [-audio WAV] [-memory FILE] [-hes STATE] --config FILE [text]
+  gptrun -system system.md --config FILE [text]
   gptrun show <model>
   gptrun ps
   gptrun serve [-addr 127.0.0.1:11434]
@@ -531,7 +614,15 @@ passages ("---" between them) into a field and reads back what fits. -hes STATE
 keeps the chat field in STATE across runs. HES_DIMS sets the torus (64x64).
 Omit -temp to use the checkpoint sampler. -temp 0 is greedy.
 The HTTP routes match Ollama: /api/tags /api/chat /api/generate /api/show /api/ps.
+/api/tags lists Hodge checkpoints under ~/models/dev. GPTRUN_MODELS replaces
+that directory. gptrun list stays the Dawn kernels. A kernel name still runs
+when it is posted to /api/generate.
+/api/memory stores a named note for a later question. GET lists, POST
+takes name and text, DELETE takes name. The note file is an ultimate_db database.
 When model.cochain.safetensors sits beside the tokenizer, each reply is scored
 against the vocabulary as it is produced. The HTTP object carries watermark.
 gptrun run prints the same line on stderr.
+Knowledge bases are on. ~/EmbedDB/knowledge.yaml lists the stores. A knowledge:
+block in --config replaces that file. EMBEDDB_NOTES=0 turns them off. Addressed
+facts are written into the key or value row. The passage is not pasted.
 `

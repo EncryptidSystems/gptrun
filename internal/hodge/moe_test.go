@@ -308,6 +308,30 @@ func TestChartSubNorm(t *testing.T) {
 	}
 }
 
+func TestChartFollowsTheLearnedRouter(t *testing.T) {
+	const D, F, E = 4, 4, 2
+	lifts := liftsFor(D, F)
+	guR, guC := gridSize(D), gridSize(2*F)
+	dnR, dnC := gridSize(F), gridSize(D)
+	ff := &moeFFN{
+		experts: E, topK: 1, D: D, F: F, two: 2 * F,
+		alpha: gptAlpha, limit: gptLimit,
+		gu:     gridW{rows: guR, cols: guC, w: bytesCenter(E, guR, guC), s: 1},
+		down:   gridW{rows: dnR, cols: dnC, w: bytesCenter(E, dnR, dnC), s: 1},
+		guBias: fill(E*2*F, 0),
+		dnBias: append(fill(D, 0), fill(D, 3)...),
+		router: make([]float32, E*D),
+		rbias:  []float32{0, 5},
+		lift:   lifts,
+	}
+	z := ff.delta(fill(D, 0.2))
+	for i, v := range z {
+		if math.Abs(float64(v-3)) > 1e-4 {
+			t.Fatalf("z[%d]=%v, learned router wanted expert 1", i, v)
+		}
+	}
+}
+
 func TestMoETopKTie(t *testing.T) {
 	idx, w := moeTopK([]float32{1, 1, 0}, 2)
 	if idx[0] != 0 || idx[1] != 1 {

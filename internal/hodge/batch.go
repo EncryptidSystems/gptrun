@@ -37,6 +37,8 @@ type batchRT struct {
 type batchLayer struct {
 	an, sub, fn, fs  uint32
 	rope, attn       uint32
+	qG, kG           uint32
+	hasQ, hasK       bool
 	qkv, o, gu, down rt.Op
 }
 
@@ -223,6 +225,22 @@ func (g *gpuRT) bootBatch(m *Model) error {
 		}); err != nil {
 			return err
 		}
+		if L.qNorm {
+			if bl.qG, err = d.Group(fmt.Sprintf("B%d-qn", i), "headnormQ", []rt.Bind{
+				{Buf: "bqf"}, {Buf: fmt.Sprintf("L%d-qn", i)},
+			}); err != nil {
+				return err
+			}
+			bl.hasQ = true
+		}
+		if L.kNorm {
+			if bl.kG, err = d.Group(fmt.Sprintf("B%d-kn", i), "headnormK", []rt.Bind{
+				{Buf: "bkf"}, {Buf: fmt.Sprintf("L%d-kn", i)},
+			}); err != nil {
+				return err
+			}
+			bl.hasK = true
+		}
 	}
 	g.batch = b
 	logf("batched prefill  %d tokens per submit", B)
@@ -285,9 +303,9 @@ func (m *Model) stepB(d *dialog, ids []int, req *headReq) error {
 	b.ids = b.ids[:0]
 	b.ph = b.ph[:0]
 	images := false
-	for _, id := range ids {
+	for t, id := range ids {
 		phi := float32(0)
-		if sl, ok := m.slots[id]; ok {
+		if sl, ok := m.visionAt(id, imageOcc(d.ids[:d.pos], ids, m.imgID, t)); ok {
 			images = true
 			phi = sl.phi
 		} else if id < 0 || id >= m.Vocab {
@@ -308,7 +326,7 @@ func (m *Model) stepB(d *dialog, ids []int, req *headReq) error {
 		}
 		b.slot = b.slot[:need]
 		for t, id := range ids {
-			sl, ok := m.slots[id]
+			sl, ok := m.visionAt(id, imageOcc(d.ids[:d.pos], ids, m.imgID, t))
 			if !ok {
 				continue
 			}
@@ -327,6 +345,14 @@ func (m *Model) stepB(d *dialog, ids []int, req *headReq) error {
 		ops = append(ops,
 			rt.Op{Tag: rt.OpDispatch, Pipe: b.normD, Group: L.an, X: nn, Y: 1, Z: 1},
 			L.qkv,
+		)
+		if L.hasQ {
+			ops = append(ops, rt.Op{Tag: rt.OpDispatch, Pipe: g.qnP, Group: L.qG, X: g.qnX, Y: nn, Z: 1})
+		}
+		if L.hasK {
+			ops = append(ops, rt.Op{Tag: rt.OpDispatch, Pipe: g.knP, Group: L.kG, X: g.knX, Y: nn, Z: 1})
+		}
+		ops = append(ops,
 			rt.Op{Tag: rt.OpDispatch, Pipe: b.ropeP, Group: L.rope, X: b.ropeX, Y: nn, Z: 1},
 			rt.Op{Tag: rt.OpDispatch, Pipe: b.attnP, Group: L.attn, X: b.attnX, Y: nn, Z: 1},
 			rt.Op{Tag: rt.OpDispatch, Pipe: b.normA, Group: L.sub, X: nn, Y: 1, Z: 1},
