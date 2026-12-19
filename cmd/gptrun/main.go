@@ -1,7 +1,6 @@
-// Command gptrun runs the Hodge-Kuramoto runtime. A packed linear is
-// hodgelinear.wgsl on Dawn, limbs included. A dense bf16 linear is dense.wgsl.
-// LUT kernels are the WGSL files Dawn loads as written. The config stamp
-// model_type is not the runtime name.
+// Command gptrun runs the Hodge-Kuramoto runtime on the host. A packed linear
+// is the trit plane and its digit limbs. A dense linear is bf16. The config
+// stamp model_type is not the runtime name.
 package main
 
 import (
@@ -591,9 +590,9 @@ func isTTY() bool {
 	return fi.Mode()&os.ModeCharDevice != 0
 }
 
-const usage = `gptrun runs the Hodge-Kuramoto runtime. A packed linear is hodgelinear.wgsl
-on Dawn, limbs included. A dense bf16 linear is dense.wgsl. LUT kernels are the
-WGSL files Dawn loads as written. The config stamp model_type is not the runtime name.
+const usage = `gptrun runs the Hodge-Kuramoto runtime on the host. A packed linear is the
+trit plane and its digit limbs. A dense bf16 linear is the stored matrix. The
+config stamp model_type is not the runtime name. Dawn is not part of this runtime.
 
   gptrun list
   gptrun [-system FILE] run [-n N] [-temp T] [-top-p P] [-chat FORMAT] [-image FILE] [-audio WAV] [-memory FILE] [-hes STATE] --config FILE [text]
@@ -602,7 +601,7 @@ WGSL files Dawn loads as written. The config stamp model_type is not the runtime
   gptrun ps
   gptrun serve [-addr 127.0.0.1:11434]
   gptrun gdesk [-addr 127.0.0.1:58165]
-  gptrun hes [-state FILE] [-dims 64x64] [-writes N] [-lambda L] [-window W] [-beta B] [-gpu=false]
+  gptrun hes [-state FILE] [-dims 64x64] [-writes N] [-lambda L] [-window W] [-beta B] [-gpu]
   gptrun eval [-set FILE] [-min F] (--config FILE | <model>)
   gptrun bench --config FILE [-task arc-challenge,arc-easy,openbookqa] [-limit N] [-out FILE]
   gptrun version
@@ -614,9 +613,9 @@ passages ("---" between them) into a field and reads back what fits. -hes STATE
 keeps the chat field in STATE across runs. HES_DIMS sets the torus (64x64).
 Omit -temp to use the checkpoint sampler. -temp 0 is greedy.
 The HTTP routes match Ollama: /api/tags /api/chat /api/generate /api/show /api/ps.
-/api/tags lists Hodge checkpoints under ~/models/dev. GPTRUN_MODELS replaces
-that directory. gptrun list stays the Dawn kernels. A kernel name still runs
-when it is posted to /api/generate.
+/api/tags and gptrun list name Hodge checkpoints under ~/models/dev.
+GPTRUN_MODELS replaces that directory. A checkpoint is opened with --config
+or by that short name.
 /api/memory stores a named note for a later question. GET lists, POST
 takes name and text, DELETE takes name. The note file is an ultimate_db database.
 When model.cochain.safetensors sits beside the tokenizer, each reply is scored

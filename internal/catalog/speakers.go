@@ -10,7 +10,7 @@ import (
 // Speakers lists Hodge checkpoints one directory under GPTRUN_MODELS, or
 // ~/models/dev when that variable is empty. Each file is root/*/*.bnz.yaml.
 // A file Load cannot read is skipped. The short name is the yaml stem.
-// Two stems that match use parent/stem. List stays the Dawn kernel catalog.
+// Two stems that match use parent/stem. List is this same set.
 func Speakers() ([]Model, error) {
 	root := modelsRoot()
 	matches, err := filepath.Glob(filepath.Join(root, "*", "*.bnz.yaml"))
@@ -40,7 +40,7 @@ func Speakers() ([]Model, error) {
 }
 
 // Speaker finds a checkpoint by its short name or its yaml path.
-// A Dawn kernel name is not a speaker.
+// A kernel name is not a speaker.
 func Speaker(name string) (Model, bool, error) {
 	all, err := Speakers()
 	if err != nil {

@@ -28,6 +28,9 @@ func TestProfile(t *testing.T) {
 		t.Fatal(err)
 	}
 	g := m.gpu
+	if g == nil {
+		t.Skip("the model runs on the host; TestHostBench times that path")
+	}
 	d := &dialog{}
 	ids := m.tok.Encode("The quick brown fox jumps over the lazy dog. Once upon a time", true)
 	if err := m.prefill(d, ids); err != nil {

@@ -90,6 +90,7 @@ type Model struct {
 	layers     []layer
 	freq       []float64
 	gpu        *gpuRT
+	host       *hostRT
 	tok        *tokenizers.Tokenizer
 	tokPath    string
 	tokCfg     string
@@ -418,7 +419,7 @@ func open(meta catalog.Model) (*Model, error) {
 	// Every layer in the checkpoint stays. A bare query scale of hundreds
 	// (the 768 marker on hodge-5.2 layers 36–41) is brought back to the
 	// body logit product. A layer that carries q_norm is left alone: the
-	// Dawn step applies that gain after the projection.
+	// token step applies that gain after the projection.
 	settleQueryScale(m.layers)
 	var nq, nk int
 	for i := range m.layers {
@@ -450,7 +451,7 @@ func open(meta catalog.Model) (*Model, error) {
 	if err := m.applySpecial(meta.SpecialTokens); err != nil {
 		return nil, err
 	}
-	if err := m.boot(); err != nil {
+	if err := m.bootHost(); err != nil {
 		return nil, err
 	}
 	logf("ready %s  %d layers  hidden %d", meta.Name, m.L, m.D)
@@ -956,19 +957,63 @@ func (m *Model) stopPiece() string {
 	return ""
 }
 
+// quant is the absmax int8 quant: q = clamp(round(v*s), -128, 127) with
+// s = 127/max|v|, round half away from zero. The clamp is written as compares
+// (math.Max and math.Min are calls); every input, NaN included, gives the
+// same code as max(-128, min(127, round(v*s))).
 func quant(y []float32) ([]int8, float32) {
-	mx := float32(1e-5)
-	for _, v := range y {
-		if a := float32(math.Abs(float64(v))); a > mx {
+	mx := absMax(y, 1e-5)
+	s := 127 / mx
+	q := make([]int8, len(y))
+	quantInto(y, s, q)
+	return q, 1 / s
+}
+
+// absMax is max(mx, |v|) over y, NaNs skipped.
+func absMax(y []float32, mx float32) float32 {
+	n8 := 0
+	if useAVX2 {
+		n8 = len(y) &^ 7
+		if n8 > 0 {
+			mx = absMaxAVX2(&y[0], n8, mx)
+		}
+	}
+	for _, v := range y[n8:] {
+		if a := math.Float32frombits(math.Float32bits(v) &^ (1 << 31)); a > mx {
 			mx = a
 		}
 	}
-	s := 127 / mx
-	q := make([]int8, len(y))
-	for i, v := range y {
-		q[i] = int8(math.Max(-128, math.Min(127, math.Round(float64(v*s)))))
+	return mx
+}
+
+// quantInto writes q = clamp(round(y*s), -128, 127). Every |v| <= 127/s, so
+// |v*s| <= 127(1+2^-23) or v*s is NaN: the vector lanes never need the clamp.
+func quantInto(y []float32, s float32, q []int8) {
+	n8 := 0
+	if useAVX2 {
+		n8 = len(y) &^ 7
+		if n8 > 0 {
+			quantAVX2(&y[0], n8, s, &q[0])
+		}
 	}
-	return q, 1 / s
+	// f is a float32 product, so f±0.5 is exact in float64 whenever it can
+	// matter (a part below 2^-23 rounds away and truncates to 0, as Round
+	// does), and truncating it is round half away from zero.
+	for i := n8; i < len(y); i++ {
+		f := float64(y[i] * s)
+		var c int32
+		switch {
+		case f >= 127:
+			c = 127
+		case f <= -128:
+			c = -128
+		default:
+			// ±0.5 with f's sign, without a branch on the sign.
+			h := math.Float64frombits(0x3fe0000000000000 | math.Float64bits(f)&(1<<63))
+			c = int32(f + h)
+		}
+		q[i] = int8(c)
+	}
 }
 
 func rms(x, w []float32, eps float64, gemma bool) []float32 {
@@ -1021,7 +1066,7 @@ func tailCut(scales []float32) int {
 // settleQueryScale keeps every layer. A query scale more than 8× layer 0
 // with no q_norm is the 768 marker: it saturates softmax. The stored key
 // scale stays. The query scale is set so q·k matches the median body product.
-// A layer with q_norm keeps its scale. The Dawn step applies that gain.
+// A layer with q_norm keeps its scale. The token step applies that gain.
 func settleQueryScale(ls []layer) {
 	if len(ls) < 2 || ls[0].q.s == 0 {
 		return
@@ -1174,10 +1219,6 @@ func (m *Model) rope(x []float32, pos int) {
 	}
 }
 
-func (m *Model) linear(l lin, q []int8, xs float32) ([]float32, error) {
-	return nil, fmt.Errorf("linear %d is on the device", l.n)
-}
-
 func (m *Model) attend(q []float32, kc, vc [][]float32) []float32 {
 	H, KV, HD := m.H, m.KV, m.HD
 	ao := make([]float32, H*HD)
@@ -1241,12 +1282,6 @@ func (m *Model) logits(x []float32) []float32 {
 		}(p)
 	}
 	wg.Wait()
-	if m.finalCap > 0 {
-		cap := m.finalCap
-		for i, v := range out {
-			out[i] = float32(math.Tanh(float64(v)/cap) * cap)
-		}
-	}
 	return out
 }
 
@@ -1270,14 +1305,14 @@ func (m *Model) prefill(d *dialog, ids []int) error {
 	// Tokens whose cache rows the device already holds, for this same
 	// sequence, are not run again. The last token always runs: the head reads
 	// its hidden state.
-	if g := m.gpu; g != nil {
+	if kv := m.cached(); kv != nil || m.host != nil {
 		full := append(append([]int(nil), d.ids[:d.pos]...), ids...)
 		// Rows this dialog would write over go to the shelf, and its own rows
-		// come back from it.
+		// come back from it. The host cache replays what it does not still hold.
 		if err := m.fit(full); err != nil {
 			return err
 		}
-		c := min(commonPrefix(g.kv, full), len(full)-1)
+		c := min(commonPrefix(m.cached(), full), len(full)-1)
 		if c > d.pos {
 			logf("reusing %d cached tokens", c-d.pos)
 			d.ids = append(d.ids[:d.pos], full[d.pos:c]...)
@@ -1384,7 +1419,7 @@ func (m *Model) generate(d *dialog, opt Opt, emit func(string)) (string, error) 
 		if interrupted.Load() {
 			return string(all), ErrInterrupted
 		}
-		if m.gpu != nil && d.pos >= m.gpu.ctx {
+		if d.pos >= m.ctxLen() {
 			d.full = true
 			break
 		}
@@ -1731,7 +1766,7 @@ func get(name string) (*Model, error) {
 	return m, nil
 }
 
-// Prepare loads the checkpoint and leaves the weights on the device.
+// Prepare loads the checkpoint and keeps the weights on the host.
 func Prepare(name string) error {
 	liveMu.Lock()
 	defer liveMu.Unlock()
@@ -1755,7 +1790,7 @@ func Warm(name string, side ...string) error {
 // it begins with. The last one stays in the cache; the one before it is on the
 // shelf.
 func (m *Model) warm(systems []string) error {
-	if m.gpu == nil {
+	if m.host == nil && m.gpu == nil {
 		return nil
 	}
 	t0 := time.Now()

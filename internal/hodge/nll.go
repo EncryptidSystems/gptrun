@@ -76,8 +76,8 @@ func (m *Model) contAfter(prefix []int, cont string) (float64, int, error) {
 	ctxN := len(prefix)
 	d := &dialog{}
 	keep := ctxN - 1
-	if keep > 0 && m.gpu != nil {
-		c := commonPrefix(m.gpu.kv, ids[:keep])
+	if keep > 0 && m.cached() != nil {
+		c := commonPrefix(m.cached(), ids[:keep])
 		d.ids = append([]int(nil), ids[:c]...)
 		d.pos = c
 	}

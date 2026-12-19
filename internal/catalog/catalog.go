@@ -1,5 +1,4 @@
-// Package catalog lists EncryptidAI models and the WASMApollo LUT kernels
-// Dawn can load.
+// Package catalog lists EncryptidAI checkpoints.
 package catalog
 
 import (
@@ -8,19 +7,16 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
-
-	"gptrun/internal/paths"
 
 	"gopkg.in/yaml.v3"
 )
 
 // Family is how a run is dispatched.
 const (
-	FamilyHodge = "hodge" // Hodge-Kuramoto runtime, hodgelinear on Dawn
-	FamilyLUT   = "lut"   // dawn prog of a WGSL file
-	FamilyClock = "clock" // dawn clock, the fabric LUT self-check
+	FamilyHodge = "hodge" // Hodge-Kuramoto runtime, packed linears on the host
+	FamilyLUT   = "lut"   // retired WGSL catalog name
+	FamilyClock = "clock" // retired Dawn clock name
 	FamilyCap   = "cap"   // capabilities model; embed.go opens the OCS embedding
 )
 
@@ -45,24 +41,10 @@ type Model struct {
 	Capabilities     []string `json:"capabilities,omitempty"`
 }
 
-// List returns the Dawn clock, then LUT kernels. A checkpoint is not discovered.
-// gptrun run --config names its files.
+// List returns the checkpoints a person can run. A Dawn clock or a WGSL kernel
+// is not a model.
 func List() ([]Model, error) {
-	r := paths.Default()
-	var out []Model
-	out = append(out, Model{
-		Name:   "dawn/clock",
-		Family: FamilyClock,
-		Path:   r.Dawn,
-		Detail: "fabric_fused, fabric_batch, fabric_sat",
-		Kind:   "lut",
-	})
-	kernels, err := luts(r)
-	if err != nil {
-		return nil, err
-	}
-	out = append(out, kernels...)
-	return out, nil
+	return Speakers()
 }
 
 // Get finds a model by name.
@@ -292,58 +274,4 @@ func takeCap(path, dir string, rows []runEntry, top []string) ([]string, []runEn
 		}
 	}
 	return files, rest, nil
-}
-
-func luts(r paths.Roots) ([]Model, error) {
-	dirs := []string{
-		r.Apollo,
-		filepath.Join(r.Apollo, "declut", "wgsl"),
-		r.KernelsDir(),
-	}
-	seen := map[string]bool{}
-	var out []Model
-	for _, d := range dirs {
-		entries, err := os.ReadDir(d)
-		if err != nil {
-			continue
-		}
-		for _, e := range entries {
-			if e.IsDir() || !strings.HasSuffix(strings.ToLower(e.Name()), ".wgsl") {
-				continue
-			}
-			if !wanted(e.Name()) {
-				continue
-			}
-			name := "apollo/" + strings.TrimSuffix(e.Name(), filepath.Ext(e.Name()))
-			if seen[name] {
-				continue
-			}
-			seen[name] = true
-			p := filepath.Join(d, e.Name())
-			var bytes int64
-			if st, err := os.Stat(p); err == nil {
-				bytes = st.Size()
-			}
-			out = append(out, Model{
-				Name:   name,
-				Family: FamilyLUT,
-				Path:   p,
-				Detail: "WGSL",
-				Kind:   "lut",
-				Bytes:  bytes,
-			})
-		}
-	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
-	return out, nil
-}
-
-func wanted(name string) bool {
-	n := strings.ToLower(name)
-	for _, s := range []string{"lut", "fabric", "ternary", "hodge", "embed", "dot4", "kuramoto"} {
-		if strings.Contains(n, s) {
-			return true
-		}
-	}
-	return false
 }

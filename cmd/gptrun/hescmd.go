@@ -23,7 +23,7 @@ func hesCmd(args []string) error {
 	lambda := fs.Int("lambda", -1, "head start per write (-1: design rule from -window)")
 	window := fs.Int("window", 512, "retention target W")
 	beta := fs.Float64("beta", 0.01, "soft-min β for the GPU soft sweep")
-	gpu := fs.Bool("gpu", true, "run the GPU sweeps")
+	gpu := fs.Bool("gpu", false, "run the Dawn sweeps")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}

@@ -323,7 +323,7 @@ func stBytes(dtype string, shape []int) (int64, bool) {
 	return n * es, true
 }
 
-// Dawn reads bf16. The non-ternary tensors are stored as bf16, f16, or f32.
+// The host reads bf16. The non-ternary tensors are stored as bf16, f16, or f32.
 func asBF16(dtype string, b []byte) ([]byte, error) {
 	switch dtype {
 	case "F16":

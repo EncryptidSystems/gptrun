@@ -3,25 +3,19 @@ package catalog
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
-func TestListHasTernaryAndClock(t *testing.T) {
+func TestListHasNoDawn(t *testing.T) {
 	all, err := List()
 	if err != nil {
 		t.Fatal(err)
 	}
-	var clock bool
 	for _, m := range all {
-		if m.Family == FamilyHodge {
-			t.Fatalf("list invented a checkpoint: %+v", m)
+		if m.Family == FamilyClock || m.Family == FamilyLUT || strings.HasPrefix(m.Name, "dawn/") || strings.HasPrefix(m.Name, "apollo/") {
+			t.Fatalf("dawn still listed: %+v", m)
 		}
-		if m.Name == "dawn/clock" && m.Family == FamilyClock {
-			clock = true
-		}
-	}
-	if !clock {
-		t.Fatalf("clock missing (%d models)", len(all))
 	}
 }
 

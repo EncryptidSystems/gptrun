@@ -650,6 +650,8 @@ func faceStatus(s string) string {
 		return "Checkpoint read"
 	case strings.HasPrefix(s, "uploading"):
 		return "Uploading weights"
+	case strings.HasPrefix(s, "weights on host"):
+		return "Weights ready"
 	case strings.HasPrefix(s, "weights"):
 		return "Weights on device"
 	case strings.HasPrefix(s, "loading"):

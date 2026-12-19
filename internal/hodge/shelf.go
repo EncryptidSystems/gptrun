@@ -97,6 +97,9 @@ func (s *shelfRT) copies(ops []rt.Op, srcK, srcV uint32, srcPer, srcAt int, dstK
 // list; the caller reuses its common prefix with want and runs the rest.
 func (m *Model) fit(want []int) error {
 	g := m.gpu
+	if g == nil {
+		return nil
+	}
 	s := g.shelf
 	if s == nil {
 		return nil

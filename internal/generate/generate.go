@@ -1,6 +1,6 @@
 // Package generate is the one reply path for the TUI and the HTTP API.
-// Hodge-Kuramoto checkpoints go through hodgelinear on Dawn. LUT kernels
-// and the Dawn clock stay on the one-shot dawn.exe script.
+// A Hodge-Kuramoto checkpoint runs on the host. A packed linear is the trit
+// plane and its digit limbs. A dense linear is bf16.
 package generate
 
 import (
@@ -11,7 +11,6 @@ import (
 
 	"gptrun/internal/agent"
 	"gptrun/internal/catalog"
-	"gptrun/internal/dawn"
 	"gptrun/internal/hodge"
 	"gptrun/internal/rag"
 	"gptrun/internal/search"
@@ -259,7 +258,7 @@ func Continue(name, user string, opt Opt, emit func(string)) (Reply, error) {
 	return Reply{Model: m.Name, Text: text, Elapsed: time.Since(start)}, nil
 }
 
-// speak is the yaml path the Hodge runtime loads. A Dawn kernel has no harness.
+// speak is the yaml path the Hodge runtime loads.
 func speak(m catalog.Model) string {
 	if m.Harness != "" {
 		return m.Harness
@@ -292,39 +291,6 @@ func lastUser(turns []Turn) string {
 	return ""
 }
 
-func once(m catalog.Model, prompt string, emit func(string)) (Reply, error) {
-	var rep Reply
-	var err error
-	switch m.Family {
-	case catalog.FamilyClock:
-		rep, err = clock(m)
-	default:
-		rep, err = prog(m, prompt)
-	}
-	if err == nil && emit != nil && rep.Text != "" {
-		emit(rep.Text)
-	}
-	return rep, err
-}
-
-func clock(m catalog.Model) (Reply, error) {
-	res, err := dawn.Run("clock")
-	if err != nil {
-		return Reply{Model: m.Name}, err
-	}
-	mark(m.Name)
-	return Reply{Model: m.Name, Text: strings.TrimSpace(res.Stdout), Elapsed: res.Elapsed}, nil
-}
-
-func prog(m catalog.Model, _ string) (Reply, error) {
-	res, err := dawn.Run("prog " + m.Path)
-	if err != nil {
-		return Reply{Model: m.Name}, err
-	}
-	mark(m.Name)
-	text := strings.TrimSpace(res.Stdout)
-	if text == "" {
-		text = m.Path
-	}
-	return Reply{Model: m.Name, Text: text, Elapsed: res.Elapsed}, nil
+func once(m catalog.Model, _ string, _ func(string)) (Reply, error) {
+	return Reply{Model: m.Name}, fmt.Errorf("%s is not a checkpoint", m.Name)
 }

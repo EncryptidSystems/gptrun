@@ -72,7 +72,7 @@ func TestGolden(t *testing.T) {
 		got.Steps = append(got.Steps, goldenStep{ID: id, Hash: h})
 		// The screened head, greedy and at 0.6: every row it computes is the
 		// full head's value, and the draw is the same draw.
-		if m.gpu.screen != nil {
+		if (m.gpu != nil && m.gpu.screen != nil) || (m.host != nil && m.host.head != nil) {
 			for _, temp := range []float64{0, 0.6} {
 				if err := m.head(d, &headReq{temp: temp, recent: recent, keep: keep}); err != nil {
 					t.Fatal(err)

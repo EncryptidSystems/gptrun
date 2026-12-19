@@ -66,6 +66,9 @@ func (m *Model) ctxLen() int {
 	if m.gpu != nil {
 		return m.gpu.ctx
 	}
+	if m.host != nil {
+		return m.host.ctx
+	}
 	return 4096
 }
 

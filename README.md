@@ -1,8 +1,8 @@
 # ModelRun
 
-ModelRun is the Hodge-Kuramoto runtime. A packed linear runs as `hodgelinear.wgsl` on Dawn, limbs included. A dense bf16 linear runs as `dense.wgsl`. LUT kernels are the WGSL files Dawn loads as written. The `model_type` stamp in `config.json` is not the runtime name.
+ModelRun is the Hodge-Kuramoto runtime. It runs on the host. A packed linear is the trit plane and its digit limbs. A dense linear is the stored bf16 matrix. The `model_type` stamp in `config.json` is not the runtime name. Dawn is not part of this runtime.
 
-A checkpoint is a safetensors file or a BNZ4 file, plus its tokenizer and `config.json`. Chat text is rendered from that tokenizer's own pieces: role, llama3, gemma, qwen, harmony, or plain. `gptrun list` shows the Dawn clock and the WGSL kernels. A checkpoint is opened with `--config`.
+A checkpoint is a safetensors file or a BNZ4 file, plus its tokenizer and `config.json`. Chat text is rendered from that tokenizer's own pieces: role, llama3, gemma, qwen, harmony, or plain. `gptrun list` shows the checkpoints under `~/models/dev`. A checkpoint is opened with `--config` or by that short name.
 
 Commands the model asks for run in the TunnelTug guest. They do not run on this machine.
 
@@ -28,22 +28,13 @@ go build -o jsonl2st.exe ./cmd/jsonl2st
 jsonl2st -in data.jsonl -tokenizer tokenizer.json -out out.safetensors -map text=body
 ```
 
-Hodge dispatches need `dawnrt.exe`. The resident Dawn host is `dawnhost.exe`. The Dawn DLLs sit next to each of those programs. LUT runs and the clock need WASMApollo's `dawn.exe`.
-
-`dawnrt.exe` is built from `dawnrt/rt.cc`. The build needs the Visual Studio C++ tools and the Dawn chromium/7187 prebuilt that `WASMApollo\dawn\build.bat` fetches. `DAWN_PREBUILT` names another copy. ModelRun refuses a `dawnrt.exe` older than its own `rt.cc`.
-
-```
-dawnrt\build.bat
-```
-
 ### Release
 
 ```
-$env:MODELRUN_GOLDEN = 'C:\path\to\model.bnz.yaml'
 pwsh .\release.ps1 -Release 0.3.0
 ```
 
-The script refuses uncommitted changes in this repository (`-AllowDirty` overrides), runs `go vet`, the unit tests and the GPU tests (`-SkipGpu` skips those), rebuilds `dawnrt.exe` when `rt.cc` is newer, and writes `dist\gptrun-<release>.zip`: `gptrun.exe` stamped with the release, `dawnrt\` with its DLLs, and `manifest.txt` with the commit, the hodgemix module version, and every file's SHA-256. A release finds `dawnrt` beside `gptrun.exe`.
+The script refuses uncommitted changes in this repository (`-AllowDirty` overrides), runs `go vet` and the unit tests, and writes `dist\gptrun-<release>.zip`: `gptrun.exe` stamped with the release, and `manifest.txt` with the commit, the hodgemix module version, and every file's SHA-256.
 
 ### Accuracy
 
@@ -59,11 +50,6 @@ Defaults sit under the home directory. An environment variable replaces the whol
 
 | Variable | Default | Used for |
 | --- | --- | --- |
-| `MODELRUN_APOLLO` | `~/WASMApollo` | WGSL tree. Also sets `dawn.exe` when `MODELRUN_DAWN` is empty |
-| `MODELRUN_DAWN` | `~/WASMApollo/dawn/dawn.exe` | LUT runner and the clock |
-| `MODELRUN_ENCRYPTID` | `~/EncryptidSystems/stage-ai` | Kernel directory `kernels/` |
-| `MODELRUN_DAWNHOST` | `~/ModelRun/dawnhost/dawnhost.exe` | Resident Dawn host |
-| `MODELRUN_DAWNRT` | `dawnrt\` beside `gptrun.exe`, else `~/ModelRun/dawnrt/dawnrt.exe` | Device process for a Hodge dispatch |
 | `MODELRUN_SKILLS` | `skills` beside `gptrun.exe`, else `skills` in the working directory, else `~/ModelRun/skills` | Skill files |
 | `MODELRUN_SEARCH` | `https://ai.encryptid.systems` | Desk that search and gather read |
 | `MODELRUN_SEARCH_TOOL` | off | `on` turns on the search tool and the RHFL lookup |
@@ -71,7 +57,7 @@ Defaults sit under the home directory. An environment variable replaces the whol
 | `MODELRUN_VM` | `http://127.0.0.1:8870/mcp` | TunnelTug guest |
 | `MODELRUN_SYSTEM` | built-in device prompt | System prompt. A path to a file, or the prompt text |
 
-Kernels the runtime loads from `kernels/` include `hodgelinear.wgsl`, `dense.wgsl`, `dot4_soft.wgsl`, `dot4_native.wgsl`, `embed.wgsl`, `norm.wgsl`, `rope.wgsl`, and `attention.wgsl`. ModelRun's own kernels are compiled into the program from `internal/hodge/kernels`. Speed lists them.
+The token step is the host. It does not start a device process and it does not load WGSL.
 
 ## Checkpoint file
 
@@ -100,13 +86,11 @@ gptrun run [-n N] [-temp T] [-top-p P] [-system FILE] <model> [text]
 gptrun serve [-addr 127.0.0.1:11434]
 ```
 
-`list` and `ls` print the clock, then every WGSL kernel whose name contains lut, fabric, ternary, hodge, embed, dot4, or kuramoto. `show` prints one catalog row. `ps` prints models loaded in this process.
+`list` and `ls` print the checkpoints under `~/models/dev`. `show` prints one of them. `ps` prints models loaded in this process.
 
 `run` without a prompt, on a terminal, opens the chat screen. A pipe with an empty prompt is read as the prompt.
 
 Omit `-n` and the answer runs until the model stops. `-n N` caps the length. Omit `-temp` and `-top-p` and the checkpoint sampler is used. `-temp 0` is greedy. A JSON object that opens the reply or a line, such as a tool call, is written greedily until its braces close; the `{` itself and the words around the object use `-temp`. `MODELRUN_JSON_TEMP` sets that inner temperature.
-
-`gptrun run dawn/clock` runs the Dawn clock. `gptrun run apollo/<kernel>` loads that WGSL file in `dawn.exe`. Those catalog runs are one shot. They are not a chat checkpoint.
 
 ## Chat screen
 
@@ -150,40 +134,37 @@ RHFL reads the finished reply. A conversational reply stands. A bare fact label,
 
 ## Speed
 
-Every speedup below gives the bits the plain path gives: the same logits, the same cache, the same tokens. The tests in `internal/hodge` check that on a real checkpoint with `MODELRUN_GOLDEN` set.
+Every speedup below gives the bits the plain path gives: the same logits, the same cache, the same tokens. The tests in `internal/hodge` check that on a real checkpoint: `TestHostMatchesReference` against a copy of the plain scalar step (`MODELRUN_HOSTREF`), and `MODELRUN_GOLDEN` against recorded logits.
 
 | Part | What runs |
 | --- | --- |
-| Device process | One submit per token: queue writes, every layer, the head, and the readback copy in one command buffer. Waits block on the device fence. Robustness checks and workgroup zero-init are off |
-| Linears | `hlx.wgsl` runs q, k and v as one dispatch, and gate and up as one. Every limb of a weight sums in that dispatch. o and down add into the residual stream there. The hardware dot4 is used when the device has it |
-| Prefill | Up to 32 prompt tokens per submit. `hlxb.wgsl`, `normb.wgsl`, `ropeb.wgsl`, `attngb.wgsl`, and `embedb.wgsl` read each weight once per 8 tokens |
-| Head | `lmscreen.wgsl` reads an int8 copy of the embedding (`lmquant.wgsl`, at load). Its error bound picks the rows the sampler can reach, and `lmgather.wgsl` computes those exactly. A flat distribution at a high temperature runs the full `lmhead.wgsl` |
-| Attention | `attng.wgsl` reads each cached row once per grouped-query group, not once per head |
+| Token step | On the host, on a pool of one worker per physical core. A prompt runs in batches of 64 tokens that share each read of a weight tile; one token's work is its own, so the batch gives the per-token bits |
+| Linears | The trit plane and each further digit limb, summed in limb order. The integer dot is AVX2 (exact in any order), two batch tokens to a weight pass. o and down add into the residual. A dense matrix is the bf16 product |
+| Head | A 6-bit column-scaled screen of the tied embedding bounds every row; only rows that can reach the greedy pick or the sampler's window are computed exactly, and every other row is -Inf. When too many rows survive (a high temperature), the full head runs, and it keeps running for a few tokens before the screen is tried again |
+| Attention | Grouped-query: head h reads key and value head h / (H / KV). The four heads of a group share each read of the cache, and each head's sums keep the scalar order. The softmax exponent is `math.Exp`'s own algorithm, four lanes at a time |
 | Sampler | Sorts only the tokens min-p keeps and the end tokens, not the whole window |
-| Cache | The device cache records whose tokens it holds. A prompt that starts with cached tokens runs only the rest. A chat whose rows another chat wrote over runs them again |
-
-These switch a part off:
+| Cache | The host cache records whose tokens it holds. A prompt that starts with cached tokens runs only the rest. A chat whose rows another chat wrote over runs them again |
 
 | Variable | Effect |
 | --- | --- |
-| `MODELRUN_HEAD=exact` | The full head on every token |
-| `MODELRUN_BATCH=0` | Prefill one token per submit |
-| `MODELRUN_FUSE=0` | One `hodgelinear.wgsl` dispatch per limb, and a separate residual add |
-| `MODELRUN_DOT4=soft` | `dot4_soft.wgsl` even when the device has the instruction |
-| `MODELRUN_ATTN=head` | One attention workgroup per head |
-| `MODELRUN_DAWN_SAFE=1` | Dawn's robustness checks and workgroup zero-init on |
-| `MODELRUN_DAWN_TIME=1` | `dawnrt` prints each submit's encode, submit and wait time |
+| `MODELRUN_THREADS` | Pool workers (default: physical cores). Hyperthreads add little to the prompt and slow the token step |
+| `MODELRUN_SIMD=off` | The pure-Go kernels. Same bits, slower |
+| `MODELRUN_HEAD=exact` | The full head every token, no screen |
 
-`TestProfile` times the parts of one token on a checkpoint:
+On a Ryzen 5 PRO 5650U (6 cores, AVX2, about 35 GB/s), hodge-5o-wp decodes about 12.8 tokens a second greedy on a short chat and about 10.5 at 2,000 tokens of context, and reads a 2,000-token prompt at about 53 tokens a second. A token reads 0.8 GB of linears and 1.1 GB of head screen, so decode is bound by memory.
+
+`TestHostBench` times prompt and decode on a checkpoint, by part:
 
 ```
-set MODELRUN_PROF=C:\models\hodge-5\hodge-5.bnz.yaml
-go test -run TestProfile -v ./internal/hodge
+set MODELRUN_HOSTBENCH=C:\models\hodge-5\hodge-5.bnz.yaml
+go test -run TestHostBench -v ./internal/hodge
 ```
+
+`MODELRUN_HOSTBENCH_N` sets the decoded tokens, `_TEMP` the temperature, `_LONG` a document of about that many words before the question, `_EXACT=1` the full head.
 
 ## HTTP
 
-`gptrun serve` listens on `127.0.0.1:11434`. The routes are the Ollama set. `stream` is off unless the request sets it to true. A stream is newline-delimited JSON. `/api/tags` lists Hodge checkpoints one directory under `~/models/dev` (`GPTRUN_MODELS` replaces that directory). The short name is the yaml stem, and a repeated stem is `parent/stem`. `gptrun list` stays the Dawn clock and the WGSL kernels. A kernel name still runs when it is posted to `/api/generate`.
+`gptrun serve` listens on `127.0.0.1:11434`. The routes are the Ollama set. `stream` is off unless the request sets it to true. A stream is newline-delimited JSON. `/api/tags` and `gptrun list` name Hodge checkpoints one directory under `~/models/dev` (`GPTRUN_MODELS` replaces that directory). The short name is the yaml stem, and a repeated stem is `parent/stem`.
 
 | Method | Path |
 | --- | --- |
@@ -203,7 +184,6 @@ go test -run TestProfile -v ./internal/hodge
 
 ```
 curl -s http://127.0.0.1:11434/api/tags
-curl -s http://127.0.0.1:11434/api/generate -H "Content-Type: application/json" -d "{\"model\":\"dawn/clock\",\"stream\":false}"
 ```
 
 ## Watermark
@@ -240,6 +220,4 @@ cmd/cochainkey   corpus sign key
 cmd/cochainimg   cochain picture
 internal/hodge   checkpoint runtime
 internal/api     HTTP routes
-dawnhost/        resident Dawn host
-dawnrt/          Hodge device process
 ```

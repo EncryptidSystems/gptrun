@@ -885,7 +885,7 @@ func (g *gpuRT) denseGroups(name, dest string, l lin) (linG, error) {
 // head and d.lg is the sampler's logits; without it d.lg is nil.
 func (m *Model) step(d *dialog, ids []int, req *headReq) error {
 	if m.gpu == nil {
-		return fmt.Errorf("no device")
+		return m.hostStep(d, ids, req)
 	}
 	d.lg = nil
 	if err := m.restore(d); err != nil {
@@ -912,7 +912,7 @@ func (m *Model) step(d *dialog, ids []int, req *headReq) error {
 // sync waits until the device has run every submit.
 func (m *Model) sync() error {
 	if m.gpu == nil {
-		return fmt.Errorf("no device")
+		return nil
 	}
 	_, err := m.gpu.dev.Run2(nil, nil, nil, true)
 	return err
@@ -995,10 +995,10 @@ func (g *gpuRT) ran(d *dialog, ids []int) {
 
 // head runs only the head, on the hidden state of d's last token.
 func (m *Model) head(d *dialog, req *headReq) error {
-	g := m.gpu
-	if g == nil {
-		return fmt.Errorf("no device")
+	if m.gpu == nil {
+		return m.hostHead(d, req)
 	}
+	g := m.gpu
 	if d.pos == 0 {
 		return fmt.Errorf("head: no token")
 	}

@@ -3,11 +3,10 @@
 #   pwsh .\release.ps1 -Release 0.3.0
 #
 # Steps: refuse uncommitted changes in this repository unless
-# -AllowDirty; go vet and the unit tests; the GPU tests when MODELRUN_GOLDEN
-# names a checkpoint (skip with -SkipGpu); rebuild dawnrt.exe when rt.cc is
-# newer; build gptrun.exe stamped with the release; copy dawnrt and its DLLs;
-# write manifest.txt (commit, hodgemix version, file SHA-256s); zip it; run
-# the zipped build's `version` as a smoke test.
+# -AllowDirty; go vet and the unit tests; build gptrun.exe stamped with the
+# release; write manifest.txt (commit, hodgemix version, file SHA-256s); zip
+# it; run the zipped build's `version` as a smoke test. The runtime does not
+# ship Dawn.
 param(
     [Parameter(Mandatory = $true)][string]$Release,
     [switch]$AllowDirty,
@@ -33,31 +32,12 @@ Step 'vet and unit tests'
 Run 'go vet' { go vet ./... }
 Run 'go test' { go test -count=1 ./... }
 
-if (-not $SkipGpu -and $env:MODELRUN_GOLDEN) {
-    Step "GPU tests on $env:MODELRUN_GOLDEN"
-    $tests = 'TestCacheShared|TestShelf|TestSampledExact|TestAttnExact'
-    if ($env:MODELRUN_GOLDEN_FILE) { $tests += '|TestGolden' }
-    Run 'GPU tests' { go test -count=1 -timeout 60m -run $tests ./internal/hodge }
-} elseif (-not $SkipGpu) {
-    throw "set MODELRUN_GOLDEN to a checkpoint .yaml for the GPU tests, or pass -SkipGpu"
-}
-
-Step 'dawnrt'
-$rtExe = Join-Path $root 'dawnrt\dawnrt.exe'
-$rtSrc = Join-Path $root 'dawnrt\rt.cc'
-if (-not (Test-Path $rtExe) -or (Get-Item $rtSrc).LastWriteTime -gt (Get-Item $rtExe).LastWriteTime) {
-    Run 'dawnrt build' { cmd /c (Join-Path $root 'dawnrt\build.bat') }
-}
-
 Step 'build'
 $name = "gptrun-$Release"
 $dist = Join-Path $root "dist\$name"
 if (Test-Path $dist) { Remove-Item -Recurse -Force $dist }
-New-Item -ItemType Directory -Force (Join-Path $dist 'dawnrt') | Out-Null
+New-Item -ItemType Directory -Force $dist | Out-Null
 Run 'go build' { go build -trimpath -ldflags "-X gptrun/internal/version.Release=$Release" -o (Join-Path $dist 'gptrun.exe') ./cmd/gptrun }
-foreach ($f in 'dawnrt.exe', 'webgpu_dawn.dll', 'dxcompiler.dll', 'dxil.dll') {
-    Copy-Item (Join-Path $root "dawnrt\$f") (Join-Path $dist "dawnrt\$f")
-}
 Copy-Item (Join-Path $root 'README.md') $dist
 
 Step 'manifest'
