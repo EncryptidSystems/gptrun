@@ -107,12 +107,7 @@ func Load(path string) (Model, error) {
 	if err != nil {
 		return Model{}, err
 	}
-	abs := func(p string) string {
-		if p == "" || filepath.IsAbs(p) {
-			return p
-		}
-		return filepath.Join(dir, p)
-	}
+	abs := func(p string) string { return beside(dir, p) }
 	if len(rows) == 0 {
 		if len(capFiles) == 0 {
 			return Model{}, fmt.Errorf("%s: models is empty", path)
@@ -235,15 +230,9 @@ func (c *capList) UnmarshalYAML(n *yaml.Node) error {
 // takeCap separates capabilities files from the model that speaks.
 // A file is a sibling with family cap, or an entry of the capabilities field.
 func takeCap(path, dir string, rows []runEntry, top []string) ([]string, []runEntry, error) {
-	abs := func(p string) string {
-		if p == "" || filepath.IsAbs(p) {
-			return p
-		}
-		return filepath.Join(dir, p)
-	}
 	var files []string
 	add := func(p string) {
-		p = abs(strings.TrimSpace(p))
+		p = beside(dir, p)
 		if p == "" {
 			return
 		}
@@ -274,4 +263,22 @@ func takeCap(path, dir string, rows []runEntry, top []string) ([]string, []runEn
 		}
 	}
 	return files, rest, nil
+}
+
+// beside resolves p from the directory that holds the file which named it.
+// A relative path stays in that directory. An absolute path is a machine
+// path: it is used only when that file is present, otherwise the same file
+// name beside dir is used.
+func beside(dir, p string) string {
+	p = strings.TrimSpace(p)
+	if p == "" {
+		return ""
+	}
+	if !filepath.IsAbs(p) {
+		return filepath.Join(dir, p)
+	}
+	if st, err := os.Stat(p); err == nil && !st.IsDir() {
+		return p
+	}
+	return filepath.Join(dir, filepath.Base(p))
 }

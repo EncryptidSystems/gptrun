@@ -162,10 +162,27 @@ func writeSpeaker(t *testing.T, root, parent, stem string) {
 	}
 }
 
+func TestBesideUsesTheFileNextToTheConfig(t *testing.T) {
+	dir := t.TempDir()
+	name := "model.bnz"
+	if err := os.WriteFile(filepath.Join(dir, name), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	missing := filepath.Join(filepath.VolumeName(dir)+string(filepath.Separator), "no", "such", "machine", name)
+	got := beside(dir, missing)
+	if got != filepath.Join(dir, name) {
+		t.Fatalf("%s", got)
+	}
+	kept := beside(dir, filepath.Join(dir, name))
+	if kept != filepath.Join(dir, name) {
+		t.Fatalf("present file %s", kept)
+	}
+}
+
 func TestLoadLiveCheckpoint(t *testing.T) {
-	path := `C:\Users\grego\models\dev\hodge-5.1\hodge-5.1.bnz.yaml`
-	if _, err := os.Stat(path); err != nil {
-		t.Skip(err)
+	path := os.Getenv("GPTRUN_CHECKPOINT")
+	if path == "" {
+		t.Skip("GPTRUN_CHECKPOINT is not set")
 	}
 	m, err := Load(path)
 	if err != nil {
