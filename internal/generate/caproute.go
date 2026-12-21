@@ -66,9 +66,9 @@ func scoreCap(path, question string) (cap.Choice, error) {
 		if err != nil {
 			return cap.Choice{}, err
 		}
-		// The file may name an absolute path from the machine that fit it.
-		// The embedding ships beside the capabilities file. That stored path is not opened.
-		embed, err := embedBeside(path, m.Embed)
+		// The stored name is relative to the capabilities file.
+		// An absolute path from the machine that fit the head is not opened.
+		embed, err := embedFile(path, m.Embed)
 		if err != nil {
 			return cap.Choice{}, err
 		}
@@ -97,44 +97,26 @@ func scoreCap(path, question string) (cap.Choice, error) {
 	return hit.m.Choice(vec)
 }
 
-// embedBeside is the embedding named by a capabilities file.
-// A relative name is resolved from the capabilities file.
-// An absolute name is a machine path and is not opened. The file of that
-// name is used when it sits beside the capabilities file or in embed/ there.
-func embedBeside(capFile, stored string) (string, error) {
+// embedFile is the embedding named by a capabilities file.
+// A relative name is resolved from that file's directory.
+// An absolute name is a machine path and is not opened. Only the file name
+// in that same directory is used.
+func embedFile(capFile, stored string) (string, error) {
 	dir := filepath.Dir(capFile)
 	stored = strings.TrimSpace(stored)
-	var cands []string
-	add := func(p string) {
-		if p == "" {
-			return
-		}
-		for _, have := range cands {
-			if strings.EqualFold(have, p) {
-				return
-			}
-		}
-		cands = append(cands, p)
-	}
-	if stored != "" && !filepath.IsAbs(stored) {
-		add(filepath.Join(dir, stored))
-	}
-	base := filepath.Base(stored)
-	if base != "" && base != "." && base != string(filepath.Separator) {
-		add(filepath.Join(dir, base))
-		add(filepath.Join(dir, "embed", base))
-	}
-	for _, p := range cands {
-		st, err := os.Stat(p)
-		if err == nil && !st.IsDir() {
-			return p, nil
-		}
-	}
 	name := stored
-	if filepath.IsAbs(stored) {
-		name = base
+	if name == "" {
+		return "", fmt.Errorf("capabilities file %s names no embedding", capFile)
 	}
-	return "", fmt.Errorf("capabilities embedding %s not found beside %s", name, dir)
+	if filepath.IsAbs(name) {
+		name = filepath.Base(name)
+	}
+	p := filepath.Join(dir, filepath.FromSlash(name))
+	st, err := os.Stat(p)
+	if err != nil || st.IsDir() {
+		return "", fmt.Errorf("capabilities embedding %s is not in %s", name, dir)
+	}
+	return p, nil
 }
 
 func metaOf(name string) (catalog.Model, error) {

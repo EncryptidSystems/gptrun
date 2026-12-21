@@ -4,4 +4,4 @@
 
 Never hardcode a home directory, a user profile, a drive letter, a sibling checkout, or any other machine path. That includes `~/OcsCompress/runs`, `C:\Users\...`, and `D:\...`.
 
-A path recorded in a checkpoint, a capabilities file, or a default is relative to the file that names it, or relative to this repository. An absolute path left by a training machine is not opened. The file of that name is read from beside the checkpoint. If a file is required, it is committed and published with the repository that ships it. A missing file is a missing file.
+A path recorded in a checkpoint or a capabilities file is relative to that file. An absolute path left by a training machine is not opened. The file of that name is read from the same directory. Weights that do not belong in git are fetched by that repository's pull command into its own tree. This module does not read another checkout and does not read `runs/full`.
